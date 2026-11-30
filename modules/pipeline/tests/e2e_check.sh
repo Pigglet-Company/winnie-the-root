@@ -108,7 +108,8 @@ N=$(os POST "/${W}/_count" "$(q '')" | num)
 restore_alias() { os POST /_aliases "{\"actions\":[{\"add\":{\"index\":\"${W}\",\"alias\":\"honeypot-events\"}}]}" >/dev/null; }
 trap 'restore_alias; rm -f "$METRICS"' EXIT
 os POST /_aliases "{\"actions\":[{\"remove\":{\"index\":\"${W}\",\"alias\":\"honeypot-events\"}}]}" >/dev/null
-N=$(os POST /honeypot-events/_count "$(q '')" | num)
+# Sin lector N-1 (entorno nuevo) el alias queda sin índices: eso también es «no ve nada».
+N=$(os POST "/honeypot-events/_count?ignore_unavailable=true&allow_no_indices=true" "$(q '')" | num)
 [ "${N:-x}" = "0" ] && ok "sin esos índices, el alias no ve nada de la ejecución (vuelta al lector N-1)" || fail "el alias aún ve ${N:-?} eventos"
 restore_alias; trap 'rm -f "$METRICS"' EXIT
 N=$(os POST /honeypot-events/_count "$(q '')" | num)
