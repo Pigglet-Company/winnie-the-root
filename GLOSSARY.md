@@ -173,7 +173,7 @@ _Avoid_: API, protocolo (es lo que el plugin atiende)
 
 **Clave de distribución**:
 La que firma los paquetes de plugin del producto. Ni la gestión ni el sensor la tienen privada: sólo verifican con la pública.
-_Avoid_: clave de firma a secas, clave de perfiles
+_Avoid_: clave de firma a secas, clave de perfiles, clave de release
 
 **Plugin rechazado**:
 Un paquete que no pasa la verificación (firma, ficheros, ABI, plataforma, permisos o límites), al cargarse o antes de volver a arrancar. Nunca se lanza ni abre su puerto, y queda en la salud del sensor con su motivo.
@@ -194,6 +194,40 @@ _Avoid_: telemetría de red, latido de red
 **Corte**:
 Dejar a un sensor sin red alguna, conexiones abiertas incluidas, desde fuera del guest.
 _Avoid_: aislamiento (lo es también la matriz), apagado, corte del caso
+
+## Distribución
+
+**Bundle de release**:
+Lo que se entrega al cliente de una versión: el software, su SBOM, su procedencia y las decisiones de licencia, con un digest y la firma de una clave de release delegada.
+_Avoid_: paquete (es el de plugin o la exportación de un caso), imagen, artefacto (a secas)
+
+**Canal**:
+Para qué sirve un bundle: «candidata» se prueba en el piloto y puede llevar decisiones pendientes declaradas; «release» se entrega soportada y no sale con nada pendiente.
+_Avoid_: rama, entorno, versión estable
+
+**Clave raíz**:
+La clave del proveedor que vive offline y sólo firma el documento de confianza. Nunca firma un bundle.
+_Avoid_: clave maestra, clave de distribución
+
+**Clave de release delegada**:
+La que firma los bundles mientras la raíz la delega; caduca y la raíz puede revocarla sin cambiar la raíz.
+_Avoid_: clave de distribución (es la de los plugins), clave de firma a secas
+
+**Documento de confianza**:
+Lo que la raíz firma: qué claves de release delega y hasta cuándo, cuáles revoca y qué versiones veta. Cada revisión tiene un número de serie mayor; una anterior a la ya vista no se acepta.
+_Avoid_: lista de revocación (es sólo una parte), keyring
+
+**Versión vetada**:
+Una versión que la raíz prohíbe instalar o a la que prohíbe volver, aunque su bundle esté bien firmado.
+_Avoid_: versión retirada (fin de vida), versión revocada (se revocan claves, no versiones)
+
+**Decisión de licencia**:
+Lo que una persona responsable resuelve sobre un componente y una versión concretos: su licencia, cómo se distribuye y qué obliga. Hasta entonces está pendiente y consta quién decide.
+_Avoid_: licencia global, licencia del producto (es la decisión del componente propio)
+
+**Boletín de vulnerabilidades**:
+La lista offline de versiones afectadas con la que se comprueba un build. Sin boletín una release no sale.
+_Avoid_: escaneo de CVE, feed
 
 ## Caso
 

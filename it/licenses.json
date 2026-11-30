@@ -1,0 +1,64 @@
+{
+  "about": "Decisión de licencia por componente distribuido (LIC-001). La clave es nombre==versión: otra versión exige otra decisión. `status` es «pendiente» hasta que la persona que figura en `decides` la resuelve y firma con `decided_by` y `date`; una release no sale con pendientes, una candidata sí y las declara.",
+  "components": {
+    "winnie-it": {
+      "origin": "propio",
+      "license": "NOASSERTION",
+      "distribution": "incluido en el bundle (código fuente Python)",
+      "status": "pendiente",
+      "decides": "titular del producto (cierre H05)"
+    },
+    "psycopg==3.3.9": {
+      "origin": "tercero",
+      "license": "LGPL-3.0-only",
+      "distribution": "instalado por el operador con pip y hashes; sólo lo usan colector y gestión",
+      "notices": "LGPL: el cliente debe poder sustituir la biblioteca; se usa sin modificar",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "psycopg-binary==3.3.9": {
+      "origin": "tercero",
+      "license": "LGPL-3.0-only",
+      "distribution": "instalado por el operador con pip y hashes; sólo lo usan colector y gestión",
+      "embeds": ["libpq (PostgreSQL)", "OpenSSL (Apache-2.0)", "MIT Kerberos", "OpenLDAP", "Cyrus SASL", "keyutils", "libxcrypt", "com_err"],
+      "notices": "las bibliotecas nativas incluidas en el wheel tienen licencias propias que deben constar por separado",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "cryptography==50.0.2": {
+      "origin": "tercero",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "distribution": "instalado por el operador con pip y hashes",
+      "embeds": ["OpenSSL (Apache-2.0)", "crates de Rust enlazados estáticamente"],
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "cffi==2.1.1": {
+      "origin": "tercero",
+      "license": "MIT-0",
+      "distribution": "instalado por el operador con pip y hashes (dependencia de cryptography)",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "pycparser==3.12": {
+      "origin": "tercero",
+      "license": "BSD-3-Clause",
+      "distribution": "instalado por el operador con pip y hashes (dependencia de cffi)",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "typing-extensions==4.16.0": {
+      "origin": "tercero",
+      "license": "PSF-2.0",
+      "distribution": "instalado por el operador con pip y hashes; sólo con Python < 3.13 (dependencia de psycopg)",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    }
+  },
+  "not_distributed": {
+    "dbip-city-lite": {
+      "license": "CC-BY-4.0",
+      "why": "la base GeoIP es del laboratorio (W03) y se descarga en destino; el bundle IT no la incluye"
+    }
+  }
+}
