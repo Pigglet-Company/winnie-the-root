@@ -488,7 +488,10 @@ def main() -> None:
     ap.add_argument("--receipt-pub", help="clave pública (PEM) de recibos del colector")
     ap.add_argument("--tls-cert")
     ap.add_argument("--tls-key")
+    import plugin
+    plugin.add_arguments(ap)
     a = ap.parse_args()
+    manifest = plugin.extend(profile.load_manifest(), plugin.from_args(a, ap).packages)
     if not (a.tls_cert and a.tls_key) and a.host not in ("127.0.0.1", "::1"):
         ap.error("fuera de loopback la API de gestión exige --tls-cert y --tls-key")
     tls = None
@@ -522,7 +525,7 @@ def main() -> None:
         if not isinstance(rkey, Ed25519PublicKey):
             ap.error("la clave de recibos debe ser Ed25519")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    serve(a.host, a.port, st, verifier, a.pin, tls, profile_key=pkey, custodian_key=ckey,
+    serve(a.host, a.port, st, verifier, a.pin, tls, profile_key=pkey, manifest=manifest, custodian_key=ckey,
           receipt_key=rkey).serve_forever()
 
 

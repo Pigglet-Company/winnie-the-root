@@ -63,6 +63,21 @@ class ApplierTest(unittest.TestCase):
             with self.subTest(plugins), self.assertRaises(profile.ProfileError):
                 self.issue(1, plugins)
 
+    def test_two_active_plugins_never_share_a_port(self):
+        with self.assertRaises(profile.ProfileError) as e:
+            self.issue(1, {"http-basic": {"enabled": True, "port": 8443}, "http-basic-tls": {"enabled": True}})
+        self.assertEqual(str(e.exception), "port_taken:http-basic-tls")
+
+    def test_a_plugin_only_one_side_offers_blocks_only_the_profiles_that_name_it(self):
+        """La gestión ofrece un paquete que el sensor rechazó: el perfil que lo usa se rechaza, el que no, se aplica."""
+        entry = self.manifest["plugins"]["http-basic"]
+        self.manifest = {**self.manifest, "plugins": {**self.manifest["plugins"], "banner": entry}}
+        with self.assertRaises(profile.ProfileError) as e:
+            self.applier.apply(self.issue(1, {"banner": {"enabled": True, "port": 2121}}))
+        self.assertEqual(str(e.exception), "unknown_plugin:banner")
+        self.applier.apply(self.issue(2))
+        self.assertEqual(self.applier.applied()["revision"], 2)
+
 
 @unittest.skipIf(profile is None or fresh_db() is None, "sin PostgreSQL o dependencias del colector")
 class ProfileApiTest(unittest.TestCase):

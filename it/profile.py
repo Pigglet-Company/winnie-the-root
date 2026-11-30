@@ -33,7 +33,12 @@ def load_manifest(path: Path = MANIFEST_PATH) -> dict[str, Any]:
     return json.loads(Path(path).read_text())
 
 
-def manifest_digest(manifest: dict[str, Any]) -> str:
+def manifest_digest(manifest: dict[str, Any], names: Any = None) -> str:
+    """Digest del catálogo de plugins; con `names`, sólo de esas entradas. El perfil firma el de los plugins que
+    nombra: un plugin rechazado en un lado sólo bloquea los perfiles que lo usan, no el resto."""
+    if names is not None:
+        manifest = {"manifest_version": manifest.get("manifest_version"),
+                    "plugins": {n: manifest["plugins"].get(n) for n in sorted(names)}}
     return hashlib.sha256(canonical(manifest)).hexdigest()
 
 
@@ -58,6 +63,14 @@ def validate(manifest: dict[str, Any], plugins: Any) -> None:
                 raise ProfileError(f"out_of_range:{name}.{field}")
             if f["type"] == "enum" and value not in f["values"]:
                 raise ProfileError(f"bad_value:{name}.{field}")
+    ports: dict[int, str] = {}
+    for name in sorted(plugins):   # dos plugins activos nunca comparten puerto
+        fields, conf = manifest["plugins"][name]["fields"], plugins[name]
+        if conf.get("enabled", fields["enabled"].get("default")):
+            port = conf.get("port", fields["port"].get("default"))
+            if port in ports:
+                raise ProfileError(f"port_taken:{name}")
+            ports[port] = name
 
 
 def sign(key: Ed25519PrivateKey, document: dict[str, Any]) -> dict[str, str]:
@@ -69,7 +82,7 @@ def issue(key: Ed25519PrivateKey, manifest: dict[str, Any], tenant_id: str, sens
           plugins: dict[str, Any], now: datetime | None = None) -> dict[str, str]:
     validate(manifest, plugins)
     return sign(key, {"tenant_id": tenant_id, "sensor_id": sensor_id, "revision": revision,
-                      "manifest_sha256": manifest_digest(manifest), "plugins": plugins,
+                      "manifest_sha256": manifest_digest(manifest, plugins), "plugins": plugins,
                       "issued_at": (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")})
 
 
@@ -97,9 +110,9 @@ class Applier:
         current = self.applied()
         if not isinstance(doc.get("revision"), int) or (current and doc["revision"] <= current["revision"]):
             raise ProfileError("stale_revision")
-        if doc.get("manifest_sha256") != manifest_digest(self.manifest):
-            raise ProfileError("manifest_mismatch")
         validate(self.manifest, doc.get("plugins"))
+        if doc.get("manifest_sha256") != manifest_digest(self.manifest, doc["plugins"]):
+            raise ProfileError("manifest_mismatch")
         tmp = self.path.with_suffix(".new")
         with open(tmp, "w") as f:
             json.dump(doc, f)

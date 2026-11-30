@@ -159,6 +159,26 @@ _Avoid_: perfil a secas (es el de despliegue), configuración, política
 El vocabulario cerrado de plugins y campos tipados que un perfil de sensor puede nombrar.
 _Avoid_: manifiesto (es el de una ejecución), esquema
 
+**Paquete de plugin**:
+Un plugin que se distribuye aparte del núcleo, con su declaración y la firma de la clave de distribución. Entra en el catálogo de plugins sólo si se verifica.
+_Avoid_: extensión, módulo, add-on
+
+**Declaración del plugin**:
+Lo que un paquete de plugin afirma de sí mismo y la firma respalda: versión, ABI compatible, transporte de su puerto, qué registros de interacción puede enviar, límites y su entrada del catálogo.
+_Avoid_: manifiesto (es el de una ejecución), metadatos
+
+**ABI del plugin**:
+El acuerdo entre el supervisor y el proceso de un plugin: cómo recibe su puerto, cómo da el pulso y cómo envía registros. Un paquete declara qué versiones acepta.
+_Avoid_: API, protocolo (es lo que el plugin atiende)
+
+**Clave de distribución**:
+La que firma los paquetes de plugin del producto. Ni la gestión ni el sensor la tienen privada: sólo verifican con la pública.
+_Avoid_: clave de firma a secas, clave de perfiles
+
+**Plugin rechazado**:
+Un paquete que no pasa la verificación (firma, ficheros, ABI, plataforma, permisos o límites), al cargarse o antes de volver a arrancar. Nunca se lanza ni abre su puerto, y queda en la salud del sensor con su motivo.
+_Avoid_: plugin caído (es uno que se ejecutó y terminó), desactivado
+
 **Declarado por el sensor**:
 Lo que sólo sabemos porque el guest lo dice, como el perfil aplicado o la salud de sus plugins. Un sensor comprometido puede mentir en ello.
 _Avoid_: estado real, confirmado

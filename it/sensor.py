@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import IO, Any, Optional
 
 import contract
+import plugin as plugin_pkg
 import profile
 
 TICK_S = 0.5
@@ -62,8 +63,15 @@ class Bucket:
 class Plugin:
     """Un proceso de plugin y su estado visto por el supervisor."""
 
-    def __init__(self, sup: Supervisor, name: str, conf: dict[str, Any]):
-        self.sup, self.name, self.conf = sup, name, conf
+    def __init__(self, sup: Supervisor, name: str, conf: dict[str, Any],
+                 package: Optional[plugin_pkg.Package] = None):
+        self.sup, self.name, self.conf, self.package = sup, name, conf, package
+        if package is None:   # plugin propio del núcleo
+            self.kinds, self.rlimits, self.producer = contract.INTERACTION, (MEM_LIMIT, FD_LIMIT), None
+        else:                 # paquete: sólo lo que declara, y cada registro nombra el paquete y su versión
+            self.kinds, self.rlimits = package.kinds, package.rlimits
+            self.producer = {"producer": f"plugin:{package.name}", "version": package.version}
+        self.reason: Optional[str] = None
         self.proc: Optional[subprocess.Popen] = None
         self.state, self.restarts, self.last_tick = "arrancando", 0, 0.0
         self.stopping = threading.Event()
@@ -74,11 +82,16 @@ class Plugin:
         self.thread.start()
 
     def command(self) -> list[str]:
-        cmd = [sys.executable, str(Path(__file__).resolve()), "plugin", "--name", self.name,
-               "--host", self.sup.host, "--port", str(self.conf["port"])]
-        if self.name in TLS_PLUGINS:
-            cmd += ["--tls-cert", self.sup.tls_cert or "", "--tls-key", self.sup.tls_key or ""]
-        return cmd
+        """El plugin arranca tras un lanzador que fija sus límites y hace exec: nada corre en el hijo del
+        supervisor (multihilo) entre fork y exec."""
+        if self.package is not None:
+            cmd = self.package.command(self.sup.host, self.conf["port"])
+        else:
+            cmd = [sys.executable, str(Path(__file__).resolve()), "plugin", "--name", self.name,
+                   "--host", self.sup.host, "--port", str(self.conf["port"])]
+            if self.name in TLS_PLUGINS:
+                cmd += ["--tls-cert", self.sup.tls_cert or "", "--tls-key", self.sup.tls_key or ""]
+        return [sys.executable, "-I", "-c", _LAUNCHER, *map(str, self.rlimits), *cmd]
 
     def run(self) -> None:
         backoff = 0.5
@@ -87,6 +100,13 @@ class Plugin:
             with self.spawn_lock:
                 if self.stopping.is_set():
                     break
+                if self.package is not None:
+                    try:
+                        self.package.recheck()
+                    except plugin_pkg.PluginError as e:   # cambiado en disco: no vuelve a arrancar
+                        self.state, self.reason = "rechazado", str(e)
+                        log.warning("plugin %s rechazado al rearrancar: %s", self.name, e)
+                        return
                 try:
                     self.proc = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                  stderr=subprocess.DEVNULL, close_fds=True)
@@ -128,11 +148,16 @@ class Plugin:
                 self.record(msg)
 
     def record(self, msg: dict[str, Any]) -> None:
-        if msg["kind"] not in contract.INTERACTION:   # latidos, cambios de configuración y gestión son del supervisor
+        if msg["kind"] not in self.kinds:   # latidos, configuración y gestión son del supervisor; y sólo lo declarado
             log.warning("plugin %s: tipo %r no permitido a un plugin", self.name, msg["kind"])
             self.sup.agent.discard()
             return
-        ref, parent = msg.get("ref"), msg.get("parent")
+        ref, parent, session, data = msg.get("ref"), msg.get("parent"), msg.get("session"), msg.get("data") or {}
+        if not all(v is None or isinstance(v, str) for v in (ref, parent, session)) \
+                or contract.payload_problems(msg["kind"], data):   # sólo los campos del esquema de su tipo
+            log.warning("plugin %s: registro %r fuera de esquema", self.name, msg["kind"])
+            self.sup.agent.discard()
+            return
         if parent is not None:
             parent = self.parents.get(parent)
             if parent is None:   # el padre no entró (cuota): el hijo tampoco, y se cuenta
@@ -141,7 +166,7 @@ class Plugin:
         if not self.bucket.take():
             self.sup.agent.discard()
             return
-        event_id = self.sup.agent.emit(msg["kind"], msg.get("data") or {}, msg.get("session"), parent)
+        event_id = self.sup.agent.emit(msg["kind"], data, session, parent, producer=self.producer)
         if ref is not None and event_id is not None:
             self.parents[ref] = event_id
             while len(self.parents) > PARENTS_KEPT:
@@ -164,15 +189,20 @@ class Plugin:
         state = self.state
         if state == "activo" and time.monotonic() - self.last_tick > UNRESPONSIVE_S:
             state = "sin_respuesta"
-        return {"state": state, "pid": self.proc.pid if self.proc else None, "restarts": self.restarts,
-                "port": self.conf["port"]}
+        out = {"state": state, "pid": self.proc.pid if self.proc else None, "restarts": self.restarts,
+               "port": self.conf["port"]}
+        return out | {"reason": self.reason} if self.reason else out
 
 
 class Supervisor:
     def __init__(self, agent: Any, host: str = "127.0.0.1", tls_cert: Optional[str] = None,
-                 tls_key: Optional[str] = None, manifest: Optional[dict[str, Any]] = None):
+                 tls_key: Optional[str] = None, manifest: Optional[dict[str, Any]] = None,
+                 plugins: Optional[plugin_pkg.Loaded] = None):
         self.agent, self.host, self.tls_cert, self.tls_key = agent, host, tls_cert, tls_key
-        self.manifest = manifest or profile.load_manifest()
+        plugins = plugins or plugin_pkg.Loaded([], {})
+        self.rejected = dict(plugins.rejected)
+        self.packages = {p.name: p for p in plugins.packages}
+        self.manifest = plugin_pkg.extend(manifest or profile.load_manifest(), plugins.packages)
         self.plugins: dict[str, Plugin] = {}
         self.lock = threading.Lock()
         agent.health = self.health
@@ -200,17 +230,21 @@ class Supervisor:
                     current.stop()
                     del self.plugins[name]
                 if conf["enabled"]:
-                    self.plugins[name] = Plugin(self, name, conf)
+                    self.plugins[name] = Plugin(self, name, conf, self.packages.get(name))
 
     def status(self) -> dict[str, dict[str, Any]]:
         out = {name: {"state": "desactivado", "pid": None, "restarts": 0, "port": None}
                for name in self.manifest["plugins"]}
+        for name, why in self.rejected.items():   # nunca se lanza: su puerto no llega a abrirse
+            if name in out:   # `name_taken`: la fila es la del plugin propio, que sigue siendo suyo
+                continue
+            out[name] = {"state": "rechazado", "reason": why, "pid": None, "restarts": 0, "port": None}
         for name, p in list(self.plugins.items()):
             out[name] = p.status()
         return out
 
     def health(self) -> dict[str, dict[str, Any]]:
-        return {name: {"state": s["state"], "restarts": s["restarts"]} for name, s in self.status().items()}
+        return {name: {k: s[k] for k in ("state", "restarts", "reason") if k in s} for name, s in self.status().items()}
 
     def stop(self) -> None:
         with self.lock:
@@ -220,17 +254,18 @@ class Supervisor:
 
 
 # -- lado plugin: proceso aislado que sólo escribe líneas JSON en su salida -------------------------
-def _limit_resources() -> None:
-    import resource
-    for res, value in ((resource.RLIMIT_AS, MEM_LIMIT), (resource.RLIMIT_NOFILE, FD_LIMIT)):
-        soft, hard = resource.getrlimit(res)
-        cap = value if hard == resource.RLIM_INFINITY else min(value, hard)
-        resource.setrlimit(res, (cap, hard))
+# Lanzador: `-c LAUNCHER memoria descriptores programa args…` fija los límites y hace exec del plugin, propio o
+# de un paquete. Sólo usa la biblioteca estándar.
+_LAUNCHER = """import os, resource, sys
+for res, value in ((resource.RLIMIT_AS, int(sys.argv[1])), (resource.RLIMIT_NOFILE, int(sys.argv[2]))):
+    soft, hard = resource.getrlimit(res)
+    resource.setrlimit(res, (value if hard == resource.RLIM_INFINITY else min(value, hard), hard))
+os.execv(sys.argv[3], sys.argv[3:])
+"""
 
 
 def plugin_main(a: argparse.Namespace) -> None:
     import listener
-    _limit_resources()
     out_lock = threading.Lock()
 
     def send(msg: dict[str, Any]) -> None:
@@ -267,13 +302,14 @@ def run_main(a: argparse.Namespace, ap: argparse.ArgumentParser) -> None:
     from agent import Agent, on_encrypted_volume
     if not (a.allow_unencrypted_queue or on_encrypted_volume(a.queue)):
         ap.error(f"la cola {a.queue} no está en un volumen cifrado (dm-crypt)")
+    external = plugin_pkg.from_args(a, ap)
     if a.host not in ("127.0.0.1", "::1") and not (a.tls_cert and a.tls_key):
         ap.error("fuera de loopback el sensor exige --tls-cert y --tls-key para el plugin TLS")
     import enroll
     agent = Agent(a.queue, tenant_id=a.tenant, sensor_id=a.sensor)
     agent.start_heartbeat()
     agent.start_delivery(enroll.sender(a.collector, a.sensor_dir))
-    sup = Supervisor(agent, a.host, a.tls_cert, a.tls_key)
+    sup = Supervisor(agent, a.host, a.tls_cert, a.tls_key, plugins=external)
     applier = profile.Applier(Path(a.sensor_dir), a.tenant, a.sensor, enroll.profile_key(Path(a.sensor_dir)),
                               sup.manifest)
     if applier.applied():
@@ -309,6 +345,7 @@ def main() -> None:
     r.add_argument("--host", default="127.0.0.1")
     r.add_argument("--tls-cert")
     r.add_argument("--tls-key")
+    plugin_pkg.add_arguments(r)
     r.add_argument("--poll-s", type=float, default=30.0)
     r.add_argument("--allow-unencrypted-queue", action="store_true")
     a = ap.parse_args()

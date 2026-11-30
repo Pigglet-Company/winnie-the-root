@@ -49,6 +49,14 @@ cuenta. Un plugin sólo puede enviar registros de interacción (`protocol.reques
 acciones de gestión o recibos falsos se descartan, y una línea de más de 64 KiB lo reinicia. `config_ref` nombra la revisión y el digest del perfil aplicado, y el latido lleva el estado de cada
 plugin.
 
+Plugins externos (`plugin.py`, `plugins/`; H04a): con `--plugins-dir DIR --distribution-key PUB.pem` el
+sensor y la gestión añaden al catálogo cada paquete de `DIR` cuya firma, ficheros, ABI, permisos y límites se
+verifican. Un paquete rechazado no se lanza ni abre su puerto y aparece en la salud como `rechazado` con su
+motivo (`unsigned`, `bad_signature`, `file_mismatch`, `abi_incompatible`, `kind_not_allowed`,
+`limit_exceeded`, `name_taken`, `bad_declaration`). El paquete corre como `python3 -I entrypoint --host H
+--port P` con sus propios límites y sólo puede enviar los tipos que declara. `plugins/banner` es el segundo
+protocolo de prueba. Detalle en [acceptance/H04](../acceptance/H04/README.md).
+
 Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
 conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte
 de su vNIC y la sonda que, desde una VM controlada, comprueba que sólo alcanza el buzón en IPv4 e IPv6. `containment.py observe` lee los contadores

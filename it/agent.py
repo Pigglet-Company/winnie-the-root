@@ -87,8 +87,9 @@ class Agent:
 
     # -- escritura ---------------------------------------------------------------------------
     def emit(self, kind: str, data: dict[str, Any], session_id: Optional[str],
-             parent_event_id: Optional[str] = None) -> Optional[str]:
-        """Encola un registro minimizado. Devuelve su event_id, o None si se perdió o descartó."""
+             parent_event_id: Optional[str] = None, producer: Optional[dict[str, str]] = None) -> Optional[str]:
+        """Encola un registro minimizado. Devuelve su event_id, o None si se perdió o descartó.
+        `producer` sustituye productor y versión de la procedencia, p. ej. para el plugin de un paquete."""
         raw = contract.original(kind, data)
         with self.lock:
             self.seq += 1
@@ -96,7 +97,7 @@ class Agent:
                    "tenant_id": self.tenant_id, "sensor_id": self.sensor_id, "boot_id": self.boot_id,
                    "sequence": self.seq, "session_id": session_id, "parent_event_id": parent_event_id,
                    "kind": kind, "observed_at": rfc3339(self.now()), "clock": self.clock_info(),
-                   "provenance": dict(self.producer), "raw_sha256": hashlib.sha256(raw).hexdigest()}
+                   "provenance": dict(self.producer) | (producer or {}), "raw_sha256": hashlib.sha256(raw).hexdigest()}
             try:
                 return self._store(env, raw)
             except sqlite3.Error:

@@ -149,7 +149,7 @@ class SupervisorTest(unittest.TestCase):
                          "dos hijos del mismo padre entran los dos")
         self.assertGreaterEqual(self.agent.state()["discarded"], 4)
 
-    def test_the_heartbeat_carries_plugin_health(self):
+    def test_the_latido_carries_plugin_health(self):
         self.sup.apply(self.profile(http_basic_tls={"enabled": False}))
         self.assertTrue(wait(lambda: self.sup.status()["http-basic"]["state"] == "activo"))
         self.agent.heartbeat()
