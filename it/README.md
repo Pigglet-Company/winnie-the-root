@@ -38,6 +38,14 @@ sensor recoge el perfil por el buzón mTLS (`GET /v1/profile`), sólo aplica uno
 el alta, para su identidad, posterior al aplicado y válido contra su manifiesto, e informa aplicado o error
 (`POST /v1/profile/status`). La gestión muestra deseado, aplicado y error por separado.
 
+Supervisor de plugins (`sensor.py run --queue Q --tenant T --sensor S --sensor-dir DIR --collector https://…`): cada plugin del perfil
+aplicado (`http-basic`, `http-basic-tls`) corre en su propio proceso con límites de memoria y descriptores, y
+sólo envía líneas JSON (latido cada 0,5 s y registros) al agente, que es quien asigna identidad y encola. Un
+plugin colgado se marca `sin_respuesta` a los 2 s y uno caído se reinicia con espera creciente; el otro sigue
+sirviendo. La cuota por plugin (`max_events_per_s`) descarta registros, nunca servicio, y lo descartado se
+cuenta. `config_ref` nombra la revisión y el digest del perfil aplicado, y el latido lleva el estado de cada
+plugin.
+
 Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
 los mismos bytes si el colector no responde.
 

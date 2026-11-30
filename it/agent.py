@@ -72,6 +72,7 @@ class Agent:
         self.lock = threading.Lock()
         self.loss_unknown = False
         self.full = False
+        self.health: Optional[Callable[[], dict[str, Any]]] = None   # salud de plugins para el latido
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
@@ -148,8 +149,21 @@ class Agent:
 
     def heartbeat(self) -> Optional[str]:
         s = self.state()
-        return self.emit("sensor.heartbeat", {"period_s": HEARTBEAT_S, **{k: s[k] for k in (
-            *COUNTERS, "queued", "queued_bytes", "lost_unknown")}}, None)
+        data = {"period_s": HEARTBEAT_S, **{k: s[k] for k in (*COUNTERS, "queued", "queued_bytes", "lost_unknown")}}
+        if self.health is not None:
+            data["plugins"] = self.health()
+        return self.emit("sensor.heartbeat", data, None)
+
+    def discard(self) -> None:
+        """Un registro producido que la política (cuota) no deja entrar: se cuenta, no se encola."""
+        with self.lock:
+            try:
+                with self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    self._bump("produced")
+                    self._bump("discarded")
+            except sqlite3.Error:
+                self.loss_unknown = True
 
     def start_heartbeat(self) -> threading.Event:
         stop = threading.Event()
