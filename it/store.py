@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS sensor_certs (
   serial text PRIMARY KEY, tenant_id text NOT NULL, sensor_id text NOT NULL,
   not_after timestamptz NOT NULL, revoked_at timestamptz
 );
+CREATE TABLE IF NOT EXISTS admin_actions (
+  id bigserial PRIMARY KEY, at timestamptz NOT NULL, tenant_id text NOT NULL, actor text NOT NULL,
+  operation text NOT NULL, target text, mfa jsonb NOT NULL, outcome text NOT NULL, reason text
+);
 CREATE TABLE IF NOT EXISTS rejections (
   tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
   n bigint NOT NULL, PRIMARY KEY (tenant_id, sensor_id, reason, producer_version)
@@ -225,6 +229,20 @@ class Store:
             return c.execute("""SELECT 1 FROM sensor_certs WHERE serial=%s AND tenant_id=%s AND sensor_id=%s
                                 AND revoked_at IS NULL AND not_after > %s""",
                              (serial, tenant_id, sensor_id, self.now())).fetchone() is not None
+
+    # -- rastro de administración (admin.action) --------------------------------------------------
+    def record_admin_action(self, tenant_id: str, actor: str, operation: str, target: str | None,
+                            mfa: dict[str, Any], outcome: str, reason: str | None = None) -> None:
+        with self.connect() as c:
+            c.execute("""INSERT INTO admin_actions (at, tenant_id, actor, operation, target, mfa, outcome, reason)
+                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      (self.now(), tenant_id, actor, operation, target, json.dumps(mfa), outcome, reason))
+
+    def admin_actions(self, tenant_id: str) -> list[dict[str, Any]]:
+        with self.connect() as c:
+            rows = c.execute("""SELECT at, actor, operation, target, mfa, outcome, reason FROM admin_actions
+                                WHERE tenant_id=%s ORDER BY id""", (tenant_id,)).fetchall()
+        return [dict(zip(("at", "actor", "operation", "target", "mfa", "outcome", "reason"), r)) for r in rows]
 
     # -- lectura -----------------------------------------------------------------------------
     def event(self, tenant_id: str, event_id: str) -> dict[str, Any] | None:
