@@ -46,7 +46,7 @@ ROLES = {
     "responder": {"fleet.read", "fleet.revoke"},
     "admin": {"fleet.read", "fleet.write"},
     "analyst": {"events.read", "sessions.read", "graph.read", "case.write"},
-    "raw_reader": {"raw.read"},   # permiso adicional del analista para abrir originales de un caso
+    "original_reader": {"raw.read"},   # adicional al analista; sólo en los casos del claim raw_cases
     "custodian": {"events.read", "sessions.read", "graph.read", "raw.read", "export.create", "raw.export"},
     "monitor": {"network.report"},   # cuenta de servicio de la pasarela: informa contadores y nada más
 }
@@ -107,6 +107,8 @@ class Handler(BaseHTTPRequestHandler):
         amr = claims.get("amr") if isinstance(claims.get("amr"), list) else []
         return {"actor": claims["sub"], "tenant": tenant, "perms": perms,
                 "role": ",".join(sorted(r for r in roles if isinstance(r, str) and r in ROLES)),
+                "raw_cases": {c for c in claims.get("raw_cases", []) if isinstance(c, str)}
+                if isinstance(claims.get("raw_cases"), list) else set(),
                 "mfa": {"amr": amr, "auth_time": claims.get("auth_time")}}
 
     @staticmethod
@@ -157,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", re.compile(r"/api/v1/cases/([^/]+/events/[^/]+)"), "case.event"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+/events/[^/]+)/original"), "case.original"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+)/exports"), "case.export"),
-        ("GET", re.compile(r"/api/v1/cases/([^/]+/exports/[^/]+)"), "case.download"),
+        ("POST", re.compile(r"/api/v1/cases/([^/]+/exports/[^/]+)/delivery"), "case.deliver"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+)/decisions"), "case.decide"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+)/annotations"), "case.annotate"),
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.get"),
@@ -265,6 +267,8 @@ class Handler(BaseHTTPRequestHandler):
             return fn(*args)
         except case.CaseError as e:
             raise Denied(CASE_ERRORS.get(str(e), 422), str(e)) from None
+        except evidence.EvidenceError as e:   # sin custodia anotada no hay lectura: 503, no 500
+            raise Denied(EVIDENCE_ERRORS.get(str(e), 422), str(e)) from None
 
     def case_open(self, s, _):
         self.need(s, "case.write", write=True)
@@ -312,47 +316,60 @@ class Handler(BaseHTTPRequestHandler):
                                    b.get("target"), b.get("justification"), b.get("alternative"), b.get("evidence"))
 
     # -- custodia (diseño §10, pantallas «Sesión» y «Exportación») ------------------------------------
-    @staticmethod
-    def evidence_call(fn, *args):
+    def custodied(self, s, operation: str, case_id: str, obj: str, purpose: Any, act):
+        """Toda lectura sensible, intento de exportación y entrega entra en la cadena de custodia; los
+        permitidos los anota `evidence` en su transacción y aquí se anotan los denegados."""
         try:
-            return fn(*args)
-        except case.CaseError as e:
-            raise Denied(CASE_ERRORS.get(str(e), 422), str(e)) from None
-        except evidence.EvidenceError as e:   # sin custodia anotada no hay lectura: 503, no 500
-            raise Denied(EVIDENCE_ERRORS.get(str(e), 422), str(e)) from None
+            return act()
+        except Denied as d:
+            if d.error == "expired":   # la entrega caducada ya quedó anotada por evidence.deliver
+                raise
+            evidence.refuse(self.store, s["tenant"], case_id, s["actor"], s["role"], operation, purpose, obj)
+            raise
 
     def case_original(self, s, ref):
-        self.need(s, "raw.read")
         case_id, _, event_id = ref.partition("/events/")
         purpose = self.body().get("purpose")
-        return 200, self.evidence_call(evidence.read_original, self.store, s["tenant"], case_id, event_id,
+
+        def act():
+            self.need(s, "raw.read")
+            if case_id not in s["raw_cases"]:   # raw.read por caso (diseño §10, pantalla «Logs»)
+                raise Denied(403, "case_not_granted")
+            return 200, self.case_call(evidence.read_original, self.store, s["tenant"], case_id, event_id,
                                        s["actor"], s["role"], purpose)
+        return self.custodied(s, "raw.read", case_id, event_id, purpose, act)
 
     def case_export(self, s, case_id):
-        self.need(s, "export.create", write=True)
-        self.need(s, "raw.export", write=True)
-        if self.custodian_key is None or self.receipt_key is None:
-            raise Denied(503, "custody_not_configured")
         b = self.body()
-        try:
-            expires = datetime.fromisoformat(b["expires_at"].replace("Z", "+00:00"))
-        except (KeyError, AttributeError, ValueError):
-            raise Denied(422, "invalid_expiry") from None
-        out = self.evidence_call(evidence.export, self.store, s["tenant"], case_id, self.custodian_key,
+
+        def act():
+            self.need(s, "export.create", write=True)
+            self.need(s, "raw.export", write=True)
+            if self.custodian_key is None or self.receipt_key is None:
+                raise Denied(503, "custody_not_configured")
+            try:
+                expires = datetime.fromisoformat(b["expires_at"].replace("Z", "+00:00"))
+            except (KeyError, AttributeError, ValueError):
+                raise Denied(422, "invalid_expiry") from None
+            out = self.case_call(evidence.export, self.store, s["tenant"], case_id, self.custodian_key,
                                  self.receipt_key, s["actor"], s["role"], b.get("purpose"), b.get("recipient"),
                                  expires)
-        self.refs = (None, f"manifest:{out['manifest_sha256']}")
-        return 201, {k: v for k, v in out.items() if k != "archive"}
+            self.refs = (None, f"manifest:{out['manifest_sha256']}")
+            return 201, {k: v for k, v in out.items() if k != "archive"}
+        return self.custodied(s, "export.create", case_id, "export", b.get("purpose"), act)
 
-    def case_download(self, s, ref):
-        self.need(s, "raw.export", write=True)
+    def case_deliver(self, s, ref):
         case_id, _, export_id = ref.partition("/exports/")
-        purpose = (parse_qs(self.path.partition("?")[2]).get("purpose") or [None])[0]
-        out = self.evidence_call(evidence.deliver, self.store, s["tenant"], export_id, s["actor"], s["role"],
+        purpose = self.body().get("purpose")   # en el cuerpo: la finalidad no viaja en URLs ni logs de proxy
+
+        def act():
+            self.need(s, "raw.export", write=True)   # write: exige MFA reciente
+            out = self.case_call(evidence.deliver, self.store, s["tenant"], export_id, s["actor"], s["role"],
                                  purpose, case_id)
-        self.refs = (None, f"manifest:{out['manifest_sha256']}")
-        return 200, out["archive"], {"Content-Type": "application/zip",
-                                     "Content-Disposition": f'attachment; filename="{export_id}.zip"'}
+            self.refs = (None, f"manifest:{out['manifest_sha256']}")
+            return 200, out["archive"], {"Content-Type": "application/zip",
+                                         "Content-Disposition": f'attachment; filename="{export_id}.zip"'}
+        return self.custodied(s, "export.deliver", case_id, export_id, purpose, act)
 
     # -- perfil declarativo (deseado / aplicado / error) ------------------------------------------
     def manifest_get(self, s, _):
@@ -415,7 +432,7 @@ def _revision_of(etag: str) -> int:
 # Operaciones que dejan rastro en admin_actions, también cuando se deniegan: escrituras y lecturas
 # sensibles (abrir un original, exportar y descargar).
 AUDITED = {"sensor.revoke", "enrolment.create", "profile.write", "profile.revert", "case.open", "case.decide",
-          "case.annotate", "case.original", "case.export", "case.download"}
+          "case.annotate", "case.original", "case.export", "case.deliver"}
 CASE_ERRORS = {"not_found": 404, "exists": 409}   # el resto: 422
 EVIDENCE_ERRORS = {"audit_unavailable": 503, "expired": 410, "signing_failed": 503, "receipt_key_mismatch": 503}
 

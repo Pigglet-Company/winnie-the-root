@@ -53,14 +53,14 @@ class EvidenceTest(unittest.TestCase):
 
     def export(self, **kw):
         args = {"actor": "custodio@T1", "role": "custodian", "purpose": "entrega al CERT",
-                "recipient": "cert@cliente.example", "expires_at": CUT + timedelta(days=7)} | kw
+                "recipient": "cert@cliente.example", "expires_at": CUT + timedelta(hours=12)} | kw
         return evidence.export(self.st, "T1", "DEMO-1", self.custodian, self.st.public_key(), **args)
 
     # -- original autorizado ------------------------------------------------------------------
     def test_the_original_is_read_with_its_receipt_and_the_read_is_audited(self):
         got = evidence.read_original(self.st, "T1", "DEMO-1", self.E["E2"], "analista@T1", "analyst",
                                      "comprobar la credencial presentada")
-        raw = base64.b64decode(got["raw_b64"])
+        raw = base64.b64decode(got["original_b64"])
         self.assertEqual(json.loads(raw), {"kind": "auth.result", "method": "basic", "outcome": "failed",
                                            "status": 401})
         self.assertEqual(hashlib.sha256(raw).hexdigest(), json.loads(got["receipt"]["body"])["raw_sha256"])
@@ -102,6 +102,7 @@ class EvidenceTest(unittest.TestCase):
             self.assertEqual((x["bytes"], x["sha256"]), (len(data), hashlib.sha256(data).hexdigest()), x["path"])
         self.assertEqual((m["format"], m["tenant_id"], m["case_id"], m["mode"], m["purpose"], m["recipient"]),
                          ("evidence/1", "T1", "DEMO-1", "complete", "entrega al CERT", "cert@cliente.example"))
+        self.assertIsInstance(m["watermark"].pop("commit_xmin"), str, "corte por watermark de commit")
         self.assertEqual(m["watermark"], {"cut": "2026-11-25T10:01:02Z", "last_received_at": "2026-11-25T10:01:01Z",
                                           "originals": 7})
         self.assertEqual(m["key_id"], evidence.key_id(self.custodian.public_key()))
@@ -168,13 +169,23 @@ class EvidenceTest(unittest.TestCase):
     def test_receipts_that_do_not_verify_with_the_declared_key_are_not_sealed(self):
         with self.assertRaises(evidence.EvidenceError) as e:
             evidence.export(self.st, "T1", "DEMO-1", self.custodian, store.new_signing_key().public_key(),
-                            "custodio@T1", "custodian", "x", "cert@cliente.example", CUT + timedelta(days=1))
+                            "custodio@T1", "custodian", "x", "cert@cliente.example", CUT + timedelta(hours=1))
         self.assertEqual(str(e.exception), "receipt_key_mismatch")
         self.assertEqual(evidence.custody(self.st, "T1", "DEMO-1"), [])
+
+    def test_an_original_whose_id_is_not_a_safe_member_name_blocks_the_export(self):
+        with self.st.connect() as c:
+            c.execute("UPDATE originals SET event_id='../fuera', envelope=jsonb_set(envelope,'{event_id}','\"../fuera\"') "
+                      "WHERE tenant_id='T1' AND event_id=%s", (self.E["E2"],))
+        with self.assertRaises(evidence.EvidenceError) as e:
+            self.export()
+        self.assertEqual(str(e.exception), "unsafe_member")
 
     def test_the_export_refuses_a_past_expiry_or_no_recipient(self):
         with self.assertRaises(evidence.EvidenceError):
             self.export(expires_at=CUT)
+        with self.assertRaises(evidence.EvidenceError, msg="descarga disponible 24 h (H4)"):
+            self.export(expires_at=CUT + timedelta(hours=25))
         with self.assertRaises(evidence.EvidenceError):
             self.export(recipient="")
 
@@ -214,20 +225,27 @@ class EvidenceApiTest(unittest.TestCase):
         path = f"/api/v1/cases/DEMO-1/events/{self.E['E2']}/original"
         body = {"purpose": "comprobar la credencial"}
         self.assertEqual(self.call("POST", path, body, roles=["analyst"])[0], 403)
-        self.assertEqual(self.call("POST", path, {}, roles=["analyst", "raw_reader"])[0], 422)
-        status, _, data = self.call("POST", path, body, roles=["analyst", "raw_reader"])
+        self.assertEqual(self.call("POST", path, {}, roles=["analyst", "original_reader"], raw_cases=["DEMO-1"])[0], 422)
+        self.assertEqual(self.call("POST", path, body, roles=["analyst", "original_reader"],
+                                   raw_cases=["OTRO"])[0], 403, "raw.read por caso")
+        status, _, data = self.call("POST", path, body, roles=["analyst", "original_reader"], raw_cases=["DEMO-1"])
         self.assertEqual((status, json.loads(data)["event_id"]), (200, self.E["E2"]))
-        self.assertEqual(self.call("POST", path, body, roles=["analyst", "raw_reader"], tenant="T2")[0], 404)
-        self.assertEqual([(r["operation"], r["decision"]) for r in evidence.custody(self.st, "T1", "DEMO-1")],
-                         [("raw.read", "allowed")])
+        self.assertEqual(self.call("POST", path, body, roles=["analyst", "original_reader"], raw_cases=["DEMO-1"],
+                                   tenant="T2")[0], 404)
+        log = evidence.custody(self.st, "T1", "DEMO-1")
+        self.assertEqual([(r["operation"], r["decision"], r["purpose"]) for r in log], [
+            ("raw.read", "denied", "comprobar la credencial"), ("raw.read", "denied", ""),
+            ("raw.read", "denied", "comprobar la credencial"), ("raw.read", "allowed", "comprobar la credencial")],
+            "toda lectura sensible, también la denegada, entra en la cadena de custodia")
+        self.assertEqual(log[0]["role"], "analyst")
         with self.st.connect() as c:
             trail = [r[0] for r in c.execute("SELECT outcome FROM admin_actions WHERE operation='case.original' "
                                              "ORDER BY id")]
-        self.assertEqual(trail, ["denied", "denied", "allowed", "denied"], "también los intentos denegados")
+        self.assertEqual(trail, ["denied", "denied", "denied", "allowed", "denied"], "también los intentos denegados")
 
-    def test_the_custodian_exports_and_downloads_with_recent_mfa(self):
+    def test_the_custodian_exports_and_delivers_with_recent_mfa(self):
         req = {"purpose": "entrega al CERT", "recipient": "cert@cliente.example",
-               "expires_at": "2026-12-02T10:00:00Z"}
+               "expires_at": "2026-11-25T20:00:00Z"}
         path = "/api/v1/cases/DEMO-1/exports"
         self.assertEqual(self.call("POST", path, req, roles=["analyst"])[0], 403)
         self.assertEqual(self.call("POST", path, req, roles=["custodian"], auth_time=int(time.time()) - 3600)[0],
@@ -236,14 +254,17 @@ class EvidenceApiTest(unittest.TestCase):
         self.assertEqual(status, 201)
         meta = json.loads(data)
         self.assertNotIn("archive", meta)
-        dl = f"{path}/{meta['export_id']}?purpose=descarga"
-        status, ctype, archive = self.call("GET", dl, roles=["custodian"])
+        dl, why = f"{path}/{meta['export_id']}/delivery", {"purpose": "entrega al CERT"}
+        status, ctype, archive = self.call("POST", dl, why, roles=["custodian"])
         self.assertEqual((status, ctype), (200, "application/zip"))
         self.assertEqual(hashlib.sha256(zipfile.ZipFile(io.BytesIO(archive)).read("manifest.json")).hexdigest(),
                          meta["manifest_sha256"])
-        self.assertEqual(self.call("GET", dl, roles=["custodian"], tenant="T2")[0], 404)
-        self.assertEqual(self.call("GET", f"{path}/{meta['export_id']}", roles=["custodian"])[0], 422,
-                         "la descarga declara su finalidad")
+        self.assertEqual(self.call("POST", dl, why, roles=["custodian"], tenant="T2")[0], 404)
+        self.assertEqual(self.call("POST", dl, {}, roles=["custodian"])[0], 422, "la entrega declara su finalidad")
+        ops = [(r["operation"], r["decision"]) for r in evidence.custody(self.st, "T1", "DEMO-1")]
+        self.assertEqual(ops, [("export.create", "denied"), ("export.create", "denied"), ("export.create", "allowed"),
+                               ("export.deliver", "allowed"), ("export.deliver", "denied")],
+                         "intentos de exportación y entregas, también denegados")
 
 
 if __name__ == "__main__":

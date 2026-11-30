@@ -15,6 +15,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import uuid
 import zipfile
 from datetime import datetime, timedelta
@@ -33,7 +34,8 @@ from store import POLICY, Store, canonical, verify_receipt
 FORMAT = "evidence/1"
 EXPORTER = "winnie-it-evidence/1"
 PROJECTION = "case-events/1"
-MAX_EXPORT_TTL = timedelta(days=90)   # custodia: máximo propuesto al responsable (diseño, política H4)
+MAX_EXPORT_TTL = timedelta(hours=24)  # descarga disponible 24 h (diseño §10, política H4)
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")   # nombre de miembro raw/<id>.json sin rutas
 MAX_TEXT = 500
 ZIP_TIME = (1980, 1, 1, 0, 0, 0)      # fecha fija: el mismo contenido da los mismos bytes
 RULES = {
@@ -95,6 +97,17 @@ def _log(c: Any, at: datetime, tenant: str, case_id: str, actor: str, role: str,
         raise EvidenceError("audit_unavailable") from None
 
 
+def refuse(st: Store, tenant: str, case_id: str, actor: str, role: str, operation: str, purpose: Any,
+           obj: str) -> None:
+    """Anota un intento denegado. Si no se puede anotar, el intento sigue denegado."""
+    why = purpose[:MAX_TEXT] if isinstance(purpose, str) else ""
+    try:
+        with st.connect() as c:
+            _log(c, st.now(), tenant, case_id[:MAX_TEXT], actor, role, operation, why, obj[:MAX_TEXT], "denied")
+    except (EvidenceError, psycopg.Error):
+        pass
+
+
 def custody(st: Store, tenant: str, case_id: str) -> list[dict[str, Any]]:
     """Cadena de custodia del caso, en orden."""
     with st.connect() as c:
@@ -110,12 +123,12 @@ def read_original(st: Store, tenant: str, case_id: str, event_id: str, actor: st
     """Bytes exactos de un original del caso con su recibo. La lectura queda anotada antes de salir."""
     purpose = _text(purpose, "purpose_required")
     with st.connect() as c, c.transaction():
-        _, rows = case.originals(c, tenant, case_id)
-        r = next((r for r in rows if r["env"]["event_id"] == event_id), None)
-        if r is None:
+        _, rows = case.originals(c, tenant, case_id, event_id)
+        if not rows:
             raise case.CaseError("not_found")
+        r = rows[0]
         _log(c, st.now(), tenant, case_id, actor, role, "raw.read", purpose, event_id, "allowed")
-    return {"event_id": event_id, "raw_b64": base64.b64encode(r["raw"]).decode(),
+    return {"event_id": event_id, "original_b64": base64.b64encode(r["raw"]).decode(),
             "raw_sha256": r["env"]["raw_sha256"], "receipt": r["receipt"]}
 
 
@@ -136,8 +149,8 @@ def _caveats(view: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def _audit(c: Any, tenant: str, case_id: str, export_id: str) -> list[dict[str, Any]]:
-    """Accesos y decisiones del caso hasta la exportación, salvo la propia solicitud (va en custody)."""
+def _audit(c: Any, tenant: str, case_id: str) -> list[dict[str, Any]]:
+    """Accesos y decisiones del caso anteriores a la exportación (la solicitud va en custody.ndjson)."""
     out = [{"source": "admin_actions", "at": rfc3339(at), "actor": actor, "operation": op, "outcome": outcome,
             "reason": reason} for at, actor, op, outcome, reason in c.execute(
         """SELECT at, actor, operation, outcome, reason FROM admin_actions
@@ -146,8 +159,7 @@ def _audit(c: Any, tenant: str, case_id: str, export_id: str) -> list[dict[str, 
     out += [{"source": "custody_log", "at": rfc3339(at), "actor": actor, "role": role, "operation": op,
              "purpose": purpose, "object": obj, "decision": decision} for at, actor, role, op, purpose, obj, decision
             in c.execute("""SELECT at, actor, role, operation, purpose, object, decision FROM custody_log
-                            WHERE tenant_id=%s AND case_id=%s AND object <> %s ORDER BY id""",
-                         (tenant, case_id, export_id))]
+                            WHERE tenant_id=%s AND case_id=%s ORDER BY id""", (tenant, case_id))]
     return out
 
 
@@ -206,12 +218,17 @@ def export(st: Store, tenant: str, case_id: str, custodian: Ed25519PrivateKey, r
             not now < expires_at <= now + MAX_EXPORT_TTL:
         raise EvidenceError("invalid_expiry")
     export_id, kid = str(uuid.uuid4()), key_id(custodian.public_key())
-    view = case.reconstruct(st, tenant, case_id)
     with st.connect() as c, c.transaction():
+        # Una sola instantánea: vistas, originales y watermark describen el mismo estado confirmado.
+        c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        commit_xmin = c.execute("SELECT pg_snapshot_xmin(pg_current_snapshot())::text").fetchone()[0]
+        view = case.reconstruct(st, tenant, case_id, conn=c)
         meta, rows = case.originals(c, tenant, case_id)
+        if not all(SAFE_ID.fullmatch(r["env"]["event_id"]) for r in rows):
+            raise EvidenceError("unsafe_member")
         if not all(verify_receipt(receipt_key, r["receipt"]) for r in rows):
             raise EvidenceError("receipt_key_mismatch")
-        audit = _audit(c, tenant, case_id, export_id)
+        audit = _audit(c, tenant, case_id)
         profiles = _profiles(c, tenant, meta["sensor_id"])
         request = {"operation": "export.create", "export_id": export_id, "actor": actor, "role": role,
                    "purpose": purpose, "recipient": recipient, "requested_at": rfc3339(now),
@@ -228,7 +245,10 @@ def export(st: Store, tenant: str, case_id: str, custodian: Ed25519PrivateKey, r
                                           "receipt": {"key_id": key_id(receipt_key),
                                                       "public_key": _b64(receipt_key),
                                                       "role": "collector", "collector": st.collector_id}},
-                                 "anchor": None}),
+                                 "periods": "vigencia y revocación según la política del custodio, fuera del ZIP",
+                                 "rotations": [],
+                                 "anchor": {"reference": "huellas key_id publicadas por el custodio por un canal "
+                                                         "independiente", "key_ids": [kid, key_id(receipt_key)]}}),
             "acquisition.ndjson": _ndjson([{"event_id": r["env"]["event_id"], "envelope": r["env"],
                                             "acquisition": r["acquisition"], "received_at": rfc3339(r["received"])}
                                            for r in rows]),
@@ -257,7 +277,7 @@ def export(st: Store, tenant: str, case_id: str, custodian: Ed25519PrivateKey, r
             "mode": "complete", "missing": [],
             "omitted": [{"class": "artifacts", "reason": view["artifacts"]["state"]}],
             "rules_revision": view["rules_revision"], "caveats": caveats,
-            "watermark": {"cut": view["cut"], "originals": len(rows),
+            "watermark": {"cut": view["cut"], "originals": len(rows), "commit_xmin": commit_xmin,
                           "last_received_at": rfc3339(max(r["received"] for r in rows)) if rows else None},
             "created_at": rfc3339(now), "expires_at": rfc3339(expires_at),
             "members": [{"path": p, "bytes": len(members[p]), "sha256": hashlib.sha256(members[p]).hexdigest()}
@@ -296,8 +316,9 @@ def deliver(st: Store, tenant: str, export_id: str, actor: str, role: str, purpo
         if row is None or (case_id is not None and row[0] != case_id):
             raise case.CaseError("not_found")
         cid, expires, digest, recipient, archive = row
-        expired = st.now() >= expires
-        _log(c, st.now(), tenant, cid, actor, role, "export.deliver", purpose, export_id,
+        now = st.now()
+        expired = now >= expires
+        _log(c, now, tenant, cid, actor, role, "export.deliver", purpose, export_id,
              "expired" if expired else "allowed", digest, recipient)
     if expired:
         raise EvidenceError("expired")

@@ -10,6 +10,7 @@ La vista no incluye los bytes del original: abrirlo exige un permiso aparte.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 import re
 from datetime import datetime, timedelta
 from typing import Any
@@ -70,14 +71,16 @@ def _case(c: Any, tenant: str, case_id: str) -> tuple[str, datetime, str]:
     return row[0], row[1], row[2]
 
 
-def _received_by_cut(c: Any, tenant: str, sensor: str, cut: datetime) -> list[dict[str, Any]]:
+def _received_by_cut(c: Any, tenant: str, sensor: str, cut: datetime,
+                     event_id: str | None = None) -> list[dict[str, Any]]:
     """Originales del caso. Los del colector se eligen por su adquisición, que escribe él, y nunca por
     el contenido del original: así ningún sensor puede colarse en el caso de otro."""
     rows = c.execute("""SELECT envelope, raw, received_at, receipt_id, receipt, acquisition FROM originals
                         WHERE tenant_id=%s AND received_at <= %s AND (
                           (sensor_id=%s AND kind <> %s) OR
-                          (kind = %s AND acquisition->>'origin' = 'watchdog' AND acquisition->>'about' = %s))""",
-                     (tenant, cut, sensor, VISIBILITY, VISIBILITY, sensor)).fetchall()
+                          (kind = %s AND acquisition->>'origin' = 'watchdog' AND acquisition->>'about' = %s))
+                        AND (%s::text IS NULL OR event_id = %s)""",
+                     (tenant, cut, sensor, VISIBILITY, VISIBILITY, sensor, event_id, event_id)).fetchall()
     out = []
     for env, raw, received, receipt_id, receipt, acquisition in rows:
         try:
@@ -92,11 +95,13 @@ def _received_by_cut(c: Any, tenant: str, sensor: str, cut: datetime) -> list[di
     return out
 
 
-def originals(c: Any, tenant: str, case_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """El caso y sus originales al corte, con bytes, adquisición y recibo, dentro de la conexión `c`."""
+def originals(c: Any, tenant: str, case_id: str,
+              event_id: str | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """El caso y sus originales al corte (o sólo `event_id`), con bytes, adquisición y recibo, dentro
+    de la conexión `c`."""
     sensor, cut, revision = _case(c, tenant, case_id)
     return ({"case_id": case_id, "sensor_id": sensor, "cut": cut, "rules_revision": revision},
-            _received_by_cut(c, tenant, sensor, cut))
+            _received_by_cut(c, tenant, sensor, cut, event_id))
 
 
 def _event(r: dict[str, Any]) -> dict[str, Any]:
@@ -246,12 +251,13 @@ def _public(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def reconstruct(st: Store, tenant: str, case_id: str, inferred: bool = False, graph: bool = True,
-                budget: int | None = None, cursor: int = 0) -> dict[str, Any]:
+                budget: int | None = None, cursor: int = 0, conn: Any = None) -> dict[str, Any]:
     """Las cuatro vistas del caso al corte. `inferred` muestra las anotaciones del analista (ocultas por
-    defecto); `graph` incluye nodos y aristas, paginados por `budget` nodos desde `cursor`."""
+    defecto); `graph` incluye nodos y aristas, paginados por `budget` nodos desde `cursor`. Con `conn`
+    lee dentro de esa transacción (la exportación la necesita para que vistas y originales coincidan)."""
     if budget is not None and not 1 <= budget <= MAX_BUDGET or cursor < 0:
         raise CaseError("invalid_page")
-    with st.connect() as c:
+    with nullcontext(conn) if conn is not None else st.connect() as c:
         sensor, cut, revision = _case(c, tenant, case_id)
         rows = _received_by_cut(c, tenant, sensor, cut)
         decisions = _notes(c, tenant, case_id, "decision")
