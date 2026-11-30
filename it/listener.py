@@ -37,6 +37,11 @@ Emit = Callable[..., Optional[str]]   # emit(kind, data, session_id, parent_even
 log = logging.getLogger("winnie.it.listener")
 
 
+# Quién cerró la conexión, según la causa observada; un error de red no lo deja saber.
+CLOSED_BY = {"client_close": "client", "idle_timeout": "listener", "refused": "listener",
+             "connection_error": "unknown"}
+
+
 class _Refused(Exception):
     def __init__(self, status: int, outcome: str):
         self.status, self.outcome = status, outcome
@@ -47,18 +52,30 @@ class Handler(socketserver.StreamRequestHandler):
     emit: Emit
 
     def handle(self) -> None:
+        """Una conexión es una sesión técnica: se registra al abrirse y su cierre sólo si se observa.
+        Una conexión que sigue abierta, o un sensor que cae, no deja cierre: «sin cierre observado»."""
         session = str(uuid.uuid4())
-        while True:
-            try:
-                if not self.one_request(session):
-                    return
-            except (TimeoutError, ConnectionError, ssl.SSLError):
-                return
+        tls = isinstance(self.request, ssl.SSLSocket)
+        self.start = self.emit("network.connection.start", {
+            "src": _endpoint(self.client_address), "dst": _endpoint(self.request.getsockname()),
+            "interface": self.server.interface, "transport": "tls" if tls else "tcp"}, session)
+        self.end_reason, self.bytes_in, self.bytes_out = "client_close", 0, 0
+        try:
+            while self.one_request(session):
+                pass
+        except TimeoutError:
+            self.end_reason = "idle_timeout"
+        except (ConnectionError, ssl.SSLError):
+            self.end_reason = "connection_error"
+        self.emit("network.connection.end", {"reason": self.end_reason, "closed_by": CLOSED_BY[self.end_reason],
+                                             "bytes_in": self.bytes_in, "bytes_out": self.bytes_out},
+                  session, self.start)
 
     def read_head(self) -> Optional[tuple[str, dict[str, str]]]:
         budget, lines = MAX_HEADER, []
         while True:
             line = self.rfile.readline(budget + 1)
+            self.bytes_in += len(line)
             if not line:
                 if lines:
                     raise _Refused(400, "malformed")
@@ -95,16 +112,17 @@ class Handler(socketserver.StreamRequestHandler):
                 raise _Refused(400, "malformed")
             if int(length) > MAX_BODY:
                 raise _Refused(413, "too_large")
-            self.rfile.read(int(length))   # descartado: el perfil mínimo no conserva cuerpos
+            self.bytes_in += len(self.rfile.read(int(length)))   # descartado: el perfil mínimo no conserva cuerpos
         except _Refused as r:
             self.emit("protocol.request", {"class": "unknown", "credential": "unknown", "outcome": r.outcome,
-                                           "status": r.status, "profile": PROFILE}, session)
+                                           "status": r.status, "profile": PROFILE}, session, self.start)
+            self.end_reason = "refused"
             self.respond(r.status, close=True)
             return False
         cred = "present" if headers.get("authorization", "").lower().startswith("basic ") else (
             "other" if "authorization" in headers else "absent")
         req = self.emit("protocol.request", {"class": METHODS.get(method, "other"), "credential": cred,
-                                             "outcome": "challenged", "status": 401, "profile": PROFILE}, session)
+                                             "outcome": "challenged", "status": 401, "profile": PROFILE}, session, self.start)
         if cred == "present":
             self.emit("auth.result", {"method": "basic", "outcome": "failed", "status": 401}, session, req)
         close = headers.get("connection", "").lower() == "close"
@@ -119,7 +137,9 @@ class Handler(socketserver.StreamRequestHandler):
             head.append('WWW-Authenticate: Basic realm="intranet", charset="UTF-8"')
         if close:
             head.append("Connection: close")
-        self.wfile.write(("\r\n".join(head) + "\r\n\r\n").encode() + body)
+        out = ("\r\n".join(head) + "\r\n\r\n").encode() + body
+        self.wfile.write(out)
+        self.bytes_out += len(out)
         self.wfile.flush()
 
 
@@ -127,8 +147,8 @@ class Server(Bounded, socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, handler, tls: Optional[ssl.SSLContext]):
-        self.tls = tls
+    def __init__(self, addr, handler, tls: Optional[ssl.SSLContext], interface: Optional[str] = None):
+        self.tls, self.interface = tls, interface
         super().__init__(addr, handler)
 
     def get_request(self):
@@ -149,9 +169,15 @@ class Server(Bounded, socketserver.ThreadingTCPServer):
         log.warning("conexión terminada con error")
 
 
-def serve(host: str, port: int, emit: Emit, tls: Optional[ssl.SSLContext] = None) -> Server:
+def _endpoint(addr: tuple) -> str:
+    host, port = addr[0], addr[1]
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def serve(host: str, port: int, emit: Emit, tls: Optional[ssl.SSLContext] = None,
+          interface: Optional[str] = None) -> Server:
     handler = type("BoundHandler", (Handler,), {"emit": staticmethod(emit)})
-    return Server((host, port), handler, tls)
+    return Server((host, port), handler, tls, interface)
 
 
 def tls_context(cert: str, key: str) -> ssl.SSLContext:
@@ -165,6 +191,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8443)
+    ap.add_argument("--interface", help="nombre de la interfaz señuelo, para la procedencia (p. ej. decoy0)")
     ap.add_argument("--cert")
     ap.add_argument("--key")
     ap.add_argument("--queue", required=True, help="cola SQLite del agente (en volumen cifrado)")
@@ -187,7 +214,7 @@ def main() -> None:
     if a.collector:
         from enroll import sender
         agent.start_delivery(sender(a.collector, a.sensor_dir))
-    srv = serve(a.host, a.port, agent.emit, tls_context(a.cert, a.key) if a.cert else None)
+    srv = serve(a.host, a.port, agent.emit, tls_context(a.cert, a.key) if a.cert else None, a.interface)
     log.info("escuchando en %s:%d perfil=%s", a.host, a.port, PROFILE)
     srv.serve_forever()
 

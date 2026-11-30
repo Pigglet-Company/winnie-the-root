@@ -74,7 +74,14 @@ class H01AcceptanceTest(unittest.TestCase):
 
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj",
                         "/CN=localhost", "-keyout", f"{d}/lk.pem", "-out", f"{d}/lc.pem"], check=True, capture_output=True)
-        lis = start(listener.serve("127.0.0.1", 0, ag.emit, listener.tls_context(f"{d}/lc.pem", f"{d}/lk.pem")))
+        closed = threading.Semaphore(0)
+
+        def emit(kind, *args):   # el cierre de conexión llega tras la respuesta: se espera antes de leer la cola
+            event_id = ag.emit(kind, *args)
+            if kind == "network.connection.end":
+                closed.release()
+            return event_id
+        lis = start(listener.serve("127.0.0.1", 0, emit, listener.tls_context(f"{d}/lc.pem", f"{d}/lk.pem")))
         self.addCleanup(lis.shutdown)
         lctx = ssl.create_default_context(cafile=f"{d}/lc.pem")
 
@@ -84,13 +91,14 @@ class H01AcceptanceTest(unittest.TestCase):
             r = c.getresponse()
             r.read()
             c.close()
+            self.assertTrue(closed.acquire(timeout=5))
             return r.status
 
         # 1. GET sin credencial y Basic ficticia: ambos 401, sólo el segundo es presentación.
         basic = "Basic " + base64.b64encode(f"admin:{CANARY}".encode()).decode()
         self.assertEqual(http_get({}), 401)
         self.assertEqual(http_get({"Authorization": basic, "User-Agent": CANARY}), 401)
-        probe, presented_req, presented = ag.batch()
+        probe, presented_req, presented = [i for i in ag.batch() if not i["kind"].startswith("network.connection.")]
         self.assertEqual([i["kind"] for i in (probe, presented_req, presented)],
                          ["protocol.request", "protocol.request", "auth.result"])
 
@@ -102,7 +110,7 @@ class H01AcceptanceTest(unittest.TestCase):
         http_get({"Authorization": basic})
         two = [i for i in ag.batch() if i["kind"] == "auth.result"]
         self.assertEqual(len(two), 1)
-        accepted_auth = [r for r in first if r["result"] == "accepted"][2]
+        accepted_auth = next(r for r in first if r["event_id"] == presented["event_id"])
         ag.deliver(post)
         stored = st.event("T1", accepted_auth["event_id"])["raw"]
         self.assertEqual(stored, base64.b64decode(two[0]["raw"]), "dos ocurrencias con los mismos bytes")

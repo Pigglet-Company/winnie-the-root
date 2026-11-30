@@ -25,10 +25,15 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from psycopg.types.json import Jsonb
 
 import contract
-from agent import MAX_ITEM, rfc3339
+from agent import HEARTBEAT_S, MAX_ITEM, rfc3339
 
 log = logging.getLogger("winnie.it.store")
 POLICY = {"sensitivity": "restricted", "purpose": "incident-triage", "policy": "IT-7d-v1"}
+OVERDUE_S = 3 * HEARTBEAT_S   # el aviso de visibilidad salta a tres periodos de latido sin recepción
+COLLECTOR_KINDS = frozenset({"collector.visibility", "collector.receipt"})
+COLLECTOR_CLOCK = {"state": "reference", "offset_ms": 0, "uncertainty_ms": None, "source": "collector"}
+COLLECTOR_PRODUCER = {"producer": "winnie-it-collector", "version": contract.SCHEMA_VERSION, "build": None,
+                      "config_ref": None}
 TTL = timedelta(days=7)   # valor del fixture IT; el responsable aprueba el real (diseño, «Custodia y privacidad»)
 
 SCHEMA = """
@@ -70,6 +75,22 @@ CREATE TABLE IF NOT EXISTS network_observations (
   id bigserial PRIMARY KEY, tenant_id text NOT NULL, sensor_id text NOT NULL, reported_by text NOT NULL,
   received_at timestamptz NOT NULL, from_sensor bigint NOT NULL, to_sensor bigint NOT NULL, dropped jsonb NOT NULL
 );
+CREATE TABLE IF NOT EXISTS visibility_notices (
+  tenant_id text NOT NULL, sensor_id text NOT NULL, last_event_id text NOT NULL, notice_event_id text NOT NULL,
+  resumed_event_id text, PRIMARY KEY (tenant_id, sensor_id, last_event_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS visibility_notices_open ON visibility_notices (tenant_id, sensor_id)
+  WHERE resumed_event_id IS NULL;
+CREATE TABLE IF NOT EXISTS cases (
+  tenant_id text NOT NULL, case_id text NOT NULL, sensor_id text NOT NULL, cut timestamptz NOT NULL,
+  opened_by text NOT NULL, opened_at timestamptz NOT NULL, rules_revision text NOT NULL,
+  PRIMARY KEY (tenant_id, case_id)
+);
+CREATE TABLE IF NOT EXISTS case_notes (
+  id bigserial PRIMARY KEY, tenant_id text NOT NULL, case_id text NOT NULL, kind text NOT NULL,
+  actor text NOT NULL, at timestamptz NOT NULL, body jsonb NOT NULL,
+  FOREIGN KEY (tenant_id, case_id) REFERENCES cases
+);
 CREATE TABLE IF NOT EXISTS rejections (
   tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
   n bigint NOT NULL, PRIMARY KEY (tenant_id, sensor_id, reason, producer_version)
@@ -97,6 +118,8 @@ class Store:
     def __init__(self, dsn: str, collector_id: str, signing_key: Ed25519PrivateKey,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.dsn, self.collector_id, self.key, self.now = dsn, collector_id, signing_key, now
+        # El colector también es productor (vigilancia de visibilidad): su arranque y su secuencia.
+        self.boot_id = str(uuid.uuid4())
 
     def connect(self) -> psycopg.Connection:
         # autocommit: cada c.transaction() es un BEGIN…COMMIT real; el resultado sale tras el commit.
@@ -129,35 +152,106 @@ class Store:
             self._reject(c, ident, item, reason)
             return {"event_id": eid, "result": "rejected", "reason": reason}
         received = self.now()
-        envelope = {k: v for k, v in item.items() if k != "raw"} | POLICY | {
-            "received_at": rfc3339(received), "expires_at": rfc3339(received + TTL)}
         acquisition = {"collector": self.collector_id, "batch_id": batch_id, "item_index": index,
                        "peer_cert_sha256": ident["peer_cert_sha256"],
                        "config_ref": (item.get("provenance") or {}).get("config_ref")}
-        receipt_id = str(uuid.uuid4())
-        body = _canon({"receipt_id": receipt_id, "collector": self.collector_id,
-                       "tenant_id": ident["tenant_id"], "sensor_id": ident["sensor_id"], "event_id": eid,
-                       "raw_sha256": item["raw_sha256"],
-                       "context_sha256": hashlib.sha256(_canon(acquisition).encode()).hexdigest(),
-                       "received_at": envelope["received_at"]})
-        receipt = {"body": body, "sig": base64.b64encode(self.key.sign(body.encode())).decode()}
-        envelope["provenance"] = dict(envelope.get("provenance") or {}) | {
-            "collector": self.collector_id, "receipt_id": receipt_id}
+        envelope = {k: v for k, v in item.items() if k != "raw"}
         try:
             with c.transaction():
-                c.execute("""INSERT INTO originals (tenant_id, event_id, sensor_id, boot_id, sequence, kind, raw,
-                             raw_sha256, envelope, acquisition, received_at, receipt_id, receipt)
-                             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                          (ident["tenant_id"], eid, ident["sensor_id"], item["boot_id"], item["sequence"],
-                           item["kind"], raw, item["raw_sha256"], Jsonb(envelope), Jsonb(acquisition),
-                           received, receipt_id, Jsonb(receipt)))
+                receipt_id = self._keep(c, envelope, raw, acquisition, received)
+                self._resumed(c, ident["tenant_id"], ident["sensor_id"], eid, received)
         except psycopg.errors.UniqueViolation:
             return self._existing(c, ident, item)
         except psycopg.Error as e:   # fallo transitorio de este ítem: no hay recibo, el agente reintenta
             log.warning("ingesta: reintento pedido para un ítem (%s)", type(e).__name__)
             return {"event_id": eid, "result": "retry"}
-        return {"event_id": eid, "result": "accepted", "receipt_id": receipt_id,
-                "received_at": envelope["received_at"]}
+        return {"event_id": eid, "result": "accepted", "receipt_id": receipt_id, "received_at": rfc3339(received)}
+
+    def _keep(self, c: psycopg.Connection, envelope: dict[str, Any], raw: bytes, acquisition: dict[str, Any],
+              received: datetime) -> str:
+        """Guarda un original con su recibo firmado dentro de la transacción en curso; devuelve el recibo."""
+        envelope = envelope | POLICY | {"received_at": rfc3339(received), "expires_at": rfc3339(received + TTL)}
+        receipt_id = str(uuid.uuid4())
+        body = _canon({"receipt_id": receipt_id, "collector": self.collector_id,
+                       "tenant_id": envelope["tenant_id"], "sensor_id": envelope["sensor_id"],
+                       "event_id": envelope["event_id"], "raw_sha256": envelope["raw_sha256"],
+                       "context_sha256": hashlib.sha256(_canon(acquisition).encode()).hexdigest(),
+                       "received_at": envelope["received_at"]})
+        receipt = {"body": body, "sig": base64.b64encode(self.key.sign(body.encode())).decode()}
+        envelope["provenance"] = dict(envelope.get("provenance") or {}) | {
+            "collector": self.collector_id, "receipt_id": receipt_id}
+        c.execute("""INSERT INTO originals (tenant_id, event_id, sensor_id, boot_id, sequence, kind, raw,
+                     raw_sha256, envelope, acquisition, received_at, receipt_id, receipt)
+                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                  (envelope["tenant_id"], envelope["event_id"], envelope["sensor_id"], envelope["boot_id"],
+                   envelope["sequence"], envelope["kind"], raw, envelope["raw_sha256"], Jsonb(envelope),
+                   Jsonb(acquisition), received, receipt_id, Jsonb(receipt)))
+        return receipt_id
+
+    # -- vigilancia de visibilidad (productor C1) ----------------------------------------------
+    @staticmethod
+    def _lock(c: psycopg.Connection, *key: str) -> None:
+        """Cerrojo de la transacción en curso: serializa a quien comparte la clave, en todos los procesos."""
+        c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("\x1f".join(key),))
+
+    def _own(self, c: psycopg.Connection, tenant_id: str, about: str, data: dict[str, Any], parent: str | None,
+             at: datetime, event_id: str) -> None:
+        """Original del propio colector sobre la fuente `about`: su reloj es la referencia, así que
+        observación = recepción. La secuencia sale de lo ya guardado: una transacción revertida no
+        deja una falta que se leería como pérdida."""
+        raw = contract.original("collector.visibility", data)
+        self._lock(c, "collector", self.collector_id, self.boot_id)
+        seq = c.execute("SELECT coalesce(max(sequence), 0) + 1 FROM originals WHERE sensor_id=%s AND boot_id=%s",
+                        (self.collector_id, self.boot_id)).fetchone()[0]
+        envelope = {"schema_version": contract.SCHEMA_VERSION, "event_id": event_id, "tenant_id": tenant_id,
+                    "sensor_id": self.collector_id, "boot_id": self.boot_id, "sequence": seq, "session_id": None,
+                    "parent_event_id": parent, "kind": "collector.visibility", "observed_at": rfc3339(at),
+                    "clock": dict(COLLECTOR_CLOCK), "provenance": dict(COLLECTOR_PRODUCER),
+                    "raw_sha256": hashlib.sha256(raw).hexdigest()}
+        self._keep(c, envelope, raw, {"collector": self.collector_id, "origin": "watchdog", "about": about}, at)
+
+    def watch(self, limit: float = OVERDUE_S) -> list[str]:
+        """Registra, una vez por silencio, el vencimiento del latido de cada sensor (E5).
+        Devuelve los event_id de los avisos nuevos."""
+        now, out = self.now(), []
+        with self.connect() as c:
+            last = c.execute("""SELECT DISTINCT ON (tenant_id, sensor_id) tenant_id, sensor_id, event_id, received_at
+                                FROM originals WHERE kind='sensor.heartbeat'
+                                ORDER BY tenant_id, sensor_id, received_at DESC, sequence DESC""").fetchall()
+            for tenant, sensor, _, seen in last:
+                if (now - seen).total_seconds() < limit:
+                    continue
+                eid = str(uuid.uuid4())
+                with c.transaction():
+                    # Con el cerrojo de la fuente se relee su último latido: uno recibido mientras tanto
+                    # no puede quedar detrás de un aviso que ya no toca.
+                    self._lock(c, "visibility", tenant, sensor)
+                    last_id, received = c.execute(
+                        """SELECT event_id, received_at FROM originals WHERE tenant_id=%s AND sensor_id=%s
+                           AND kind='sensor.heartbeat' ORDER BY received_at DESC, sequence DESC LIMIT 1""",
+                        (tenant, sensor)).fetchone()
+                    if (now - received).total_seconds() < limit:   # vence al cumplirse el plazo (E4 10:00:06 → E5 10:00:36)
+                        continue
+                    opened = c.execute("""INSERT INTO visibility_notices (tenant_id, sensor_id, last_event_id,
+                                          notice_event_id) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                                       (tenant, sensor, last_id, eid)).rowcount
+                    if opened:
+                        self._own(c, tenant, sensor, {"event": "heartbeat_overdue", "sensor_id": sensor,
+                                              "last_event_id": last_id, "last_received_at": rfc3339(received),
+                                              "deadline_s": int(limit)}, None, now, eid)
+                        out.append(eid)
+        return out
+
+    def _resumed(self, c: psycopg.Connection, tenant_id: str, sensor_id: str, event_id: str,
+                 received: datetime) -> None:
+        """Primera recepción de un sensor con aviso abierto (E7): cierra el aviso y cita lo recibido."""
+        self._lock(c, "visibility", tenant_id, sensor_id)
+        row = c.execute("""UPDATE visibility_notices SET resumed_event_id=%s WHERE tenant_id=%s AND sensor_id=%s
+                           AND resumed_event_id IS NULL RETURNING notice_event_id""",
+                        (event_id, tenant_id, sensor_id)).fetchone()
+        if row:
+            self._own(c, tenant_id, sensor_id, {"event": "reception_resumed", "sensor_id": sensor_id, "event_id": event_id,
+                                     "after_event_id": row[0]}, row[0], received, str(uuid.uuid4()))
 
     def _check(self, ident: dict[str, str], item: Any) -> tuple[str | None, bytes]:
         if not isinstance(item, dict):
@@ -166,6 +260,8 @@ class Store:
             return "identity_mismatch", b""
         if contract.writer_problems(item):
             return "contract", b""
+        if item.get("kind") in COLLECTOR_KINDS:   # sólo los produce el colector: un sensor no habla por él
+            return "reserved_kind", b""
         try:
             raw = base64.b64decode(item.get("raw", ""), validate=True)
         except (binascii.Error, TypeError):
