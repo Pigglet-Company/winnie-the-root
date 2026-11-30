@@ -19,10 +19,9 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
-from agent import HEARTBEAT_S, rfc3339
-from store import Store
+from agent import rfc3339
+from store import OVERDUE_S, Store
 
-MISSED = 3   # aviso a tres periodos
 RULE = "it.credential_presented"   # regla del piloto: una presentación de credencial abre alerta; un sondeo no
 
 
@@ -63,10 +62,10 @@ def _network(c: Any, tenant: str, sensor: str, now: datetime, limit: float = NET
 
 def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[str, Any]]:
     now = now or datetime.now(timezone.utc)
-    limit = MISSED * HEARTBEAT_S
+    limit = OVERDUE_S
     with st.connect() as c:
         names = [r[0] for r in c.execute(
-            """SELECT sensor_id FROM originals WHERE tenant_id=%s UNION
+            """SELECT sensor_id FROM originals WHERE tenant_id=%s AND kind <> 'collector.visibility' UNION
                SELECT sensor_id FROM sensor_certs WHERE tenant_id=%s ORDER BY 1""", (tenant, tenant))]
         out = []
         for s in names:

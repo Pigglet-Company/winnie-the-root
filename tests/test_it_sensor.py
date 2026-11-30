@@ -70,7 +70,8 @@ class SupervisorTest(unittest.TestCase):
         return statuses
 
     def kinds(self):
-        return [i["kind"] for i in self.agent.batch(max_items=1000) if i["kind"] != "config.change"]
+        return [i["kind"] for i in self.agent.batch(max_items=1000)
+                if i["kind"] != "config.change" and not i["kind"].startswith("network.connection.")]
 
     def test_each_plugin_runs_in_its_own_process_and_feeds_the_one_queue(self):
         self.sup.apply(self.profile())

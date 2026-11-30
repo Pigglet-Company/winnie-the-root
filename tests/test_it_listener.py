@@ -26,6 +26,20 @@ class Sink:
                              "parent_event_id": parent_event_id, "id": f"L{self.n}"})
         return f"L{self.n}"
 
+    @property
+    def requests(self):
+        """Lo que trae cada petición, sin el inicio y el cierre de la conexión."""
+        return [r for r in self.records if not r["kind"].startswith("network.connection.")]
+
+
+def wait(cond, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
 
 class ListenerTest(unittest.TestCase):
     def setUp(self):
@@ -55,14 +69,14 @@ class ListenerTest(unittest.TestCase):
         r = self.get(self.conn())
         self.assertEqual(r.status, 401)
         self.assertIn("Basic", r.getheader("WWW-Authenticate"))
-        self.assertEqual([x["kind"] for x in self.sink.records], ["protocol.request"])
-        self.assertEqual(self.sink.records[0]["data"]["credential"], "absent")
+        self.assertEqual([x["kind"] for x in self.sink.requests], ["protocol.request"])
+        self.assertEqual(self.sink.requests[0]["data"]["credential"], "absent")
 
     def test_basic_credentials_are_always_denied_and_recorded_as_auth_result(self):
         token = base64.b64encode(f"admin:{CANARY}".encode()).decode()
         r = self.get(self.conn(), {"Authorization": "Basic " + token})
         self.assertEqual(r.status, 401)
-        req, auth = self.sink.records
+        req, auth = self.sink.requests
         self.assertEqual(req["data"]["credential"], "present")
         self.assertEqual(auth["kind"], "auth.result")
         self.assertEqual(auth["data"], {"method": "basic", "outcome": "failed", "status": 401})
@@ -71,9 +85,9 @@ class ListenerTest(unittest.TestCase):
     def test_minimal_profile_never_lets_free_text_or_the_secret_out(self):
         token = base64.b64encode(f"{CANARY}:{CANARY}".encode()).decode()
         self.get(self.conn(), {"Authorization": "Basic " + token, "User-Agent": CANARY, "X-Forwarded-For": CANARY})
-        self.assertNotIn(CANARY, repr(self.sink.records))
+        self.assertNotIn(CANARY, repr(self.sink.requests))
         self.assertNotIn(CANARY, self.log.getvalue())
-        self.assertEqual(set(self.sink.records[0]["data"]),
+        self.assertEqual(set(self.sink.requests[0]["data"]),
                          {"class", "credential", "outcome", "status", "profile"})
 
     def test_keep_alive_keeps_the_session_and_a_new_connection_opens_another(self):
@@ -81,16 +95,33 @@ class ListenerTest(unittest.TestCase):
         self.get(c)
         self.get(c)
         self.get(self.conn())
-        s = [x["session_id"] for x in self.sink.records]
+        s = [x["session_id"] for x in self.sink.requests]
         self.assertEqual(s[0], s[1])
         self.assertNotEqual(s[1], s[2])
+
+    def test_each_connection_is_recorded_from_its_start_and_its_end_only_when_seen(self):
+        a, b = self.conn(), socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        self.addCleanup(b.close)
+        self.get(a, {"Authorization": "Basic " + base64.b64encode(b"x:y").decode(), "Connection": "close"})
+        self.assertTrue(wait(lambda: any(r["kind"] == "network.connection.end" for r in self.sink.records)))
+        starts = [r for r in self.sink.records if r["kind"] == "network.connection.start"]
+        self.assertEqual(len(starts), 2, "B abre conexión aunque nunca pida nada")
+        (sa,) = [r for r in starts if r["session_id"] == self.sink.records[-1]["session_id"]]
+        self.assertEqual(sa["data"]["dst"], f"127.0.0.1:{self.port}")
+        self.assertRegex(sa["data"]["src"], r"^127\.0\.0\.1:\d+$")
+        self.assertEqual(sa["data"]["transport"], "tcp")
+        req = [r for r in self.sink.records if r["kind"] == "protocol.request" and r["session_id"] == sa["session_id"]]
+        self.assertEqual(req[0]["parent_event_id"], sa["id"], "la petición cuelga de su conexión")
+        ends = [r for r in self.sink.records if r["kind"] == "network.connection.end"]
+        self.assertEqual([(e["session_id"], e["parent_event_id"], e["data"]["reason"]) for e in ends],
+                         [(sa["session_id"], sa["id"], "client_close")], "B sigue abierta: sin cierre observado")
 
     def test_oversized_body_is_refused_before_reading_it(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
             s.sendall(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (listener.MAX_BODY + 1))
             head = s.recv(256)
         self.assertTrue(head.startswith(b"HTTP/1.1 413"), head)
-        self.assertEqual(self.sink.records[0]["data"]["outcome"], "too_large")
+        self.assertEqual(self.sink.requests[0]["data"]["outcome"], "too_large")
 
     def test_oversized_headers_are_refused(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
@@ -123,7 +154,7 @@ class ListenerTlsTest(unittest.TestCase):
         self.addCleanup(c.close)
         c.request("GET", "/")
         self.assertEqual(c.getresponse().status, 401)
-        self.assertEqual(sink.records[0]["kind"], "protocol.request")
+        self.assertEqual(sink.requests[0]["kind"], "protocol.request")
 
     def test_a_client_stalling_the_tls_handshake_does_not_block_others(self):
         import ssl
@@ -193,7 +224,7 @@ class ListenerToQueueTest(unittest.TestCase):
         token = base64.b64encode(f"admin:{CANARY}".encode()).decode()
         c.request("POST", "/login?q=" + CANARY, body=CANARY, headers={"Authorization": "Basic " + token})
         self.assertEqual(c.getresponse().status, 401)
-        self.assertEqual([i["kind"] for i in a.batch()], ["protocol.request", "auth.result"])
+        self.assertEqual([i["kind"] for i in a.batch()], ["network.connection.start", "protocol.request", "auth.result"])
         files = glob.glob(f"{d}/queue.db*")
         self.assertGreaterEqual(len(files), 2)
         for f in files:

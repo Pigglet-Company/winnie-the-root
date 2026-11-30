@@ -23,18 +23,21 @@ import json
 import logging
 import os
 import ssl
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import psycopg
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509.oid import NameOID
 
-from agent import MAX_BATCH_BYTES, MAX_ITEMS
+from agent import HEARTBEAT_S, MAX_BATCH_BYTES, MAX_ITEMS
 from serving import Bounded
 from store import Store, new_signing_key
 
@@ -368,7 +371,19 @@ def main() -> None:
     pkey = serialization.load_pem_public_key(Path(a.profile_pub).read_bytes()) if a.profile_pub else None
     if pkey is not None and not isinstance(pkey, Ed25519PublicKey):
         ap.error("la clave de perfiles debe ser Ed25519")
+    threading.Thread(target=watchdog, args=(st,), daemon=True).start()
     serve(a.host, a.port, st, Pki(Path(a.pki)), pkey).serve_forever()
+
+
+def watchdog(st: Store, period: float = HEARTBEAT_S) -> None:
+    """Vigilancia de visibilidad: cada periodo de latido, registra los vencimientos nuevos."""
+    while True:
+        time.sleep(period)
+        try:
+            for eid in st.watch():
+                log.warning("visibilidad: latido vencido, aviso %s", eid)
+        except psycopg.Error as e:   # la base no responde: se reintenta en el siguiente periodo
+            log.warning("visibilidad: vigilancia aplazada (%s)", type(e).__name__)
 
 
 if __name__ == "__main__":
