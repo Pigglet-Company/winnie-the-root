@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -25,6 +26,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import contract
+
+log = logging.getLogger("winnie.it.agent")
 
 MAX_ITEM = 64 * 1024
 MAX_ITEMS = 100
@@ -36,7 +39,8 @@ COUNTERS = ("produced", "acked", "rejected", "conflict", "lost", "discarded")
 UNKNOWN_CLOCK = {"state": "unknown", "offset_ms": None, "uncertainty_ms": None, "source": None}
 
 _SCHEMA = """
-CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS counters (boot_id TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,
+                                     PRIMARY KEY (boot_id, name));   -- por arranque (diseño §9)
 CREATE TABLE IF NOT EXISTS boots (boot_id TEXT PRIMARY KEY, started_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS queue (
   pk INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,7 +81,7 @@ class Agent:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             self.db.execute("INSERT INTO boots VALUES (?, ?)", (self.boot_id, rfc3339(self.now())))
-            self.db.executemany("INSERT OR IGNORE INTO counters VALUES (?, 0)", [(c,) for c in COUNTERS])
+            self.db.executemany("INSERT INTO counters VALUES (?, ?, 0)", [(self.boot_id, c) for c in COUNTERS])
 
     # -- escritura ---------------------------------------------------------------------------
     def emit(self, kind: str, data: dict[str, Any], session_id: Optional[str],
@@ -146,6 +150,25 @@ class Agent:
         threading.Thread(target=loop, daemon=True, name="heartbeat").start()
         return stop
 
+    def start_delivery(self, post: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+                       idle_s: float = 1.0, backoff_s: float = 5.0) -> threading.Event:
+        """Entrega en segundo plano: lote tras lote mientras haya cola; ante un fallo de transporte
+        espera y reintenta los mismos bytes. Nada se pierde aquí: lo pendiente sigue en la cola."""
+        stop = threading.Event()
+
+        def loop() -> None:
+            while not stop.is_set():
+                try:
+                    sent = self.deliver(post)
+                except Exception as e:   # transporte o colector: reintentar más tarde
+                    log.warning("entrega fallida, se reintenta: %s", type(e).__name__)
+                    stop.wait(backoff_s)
+                    continue
+                if not sent:
+                    stop.wait(idle_s)
+        threading.Thread(target=loop, daemon=True, name="delivery").start()
+        return stop
+
     # -- envío -------------------------------------------------------------------------------
     def batch(self, max_items: int = MAX_ITEMS, max_bytes: int = MAX_BATCH_BYTES) -> list[dict[str, Any]]:
         """Siguiente lote pendiente, en orden de encolado, con los bytes originales en base64."""
@@ -189,14 +212,14 @@ class Agent:
     # -- estado ------------------------------------------------------------------------------
     def state(self) -> dict[str, Any]:
         with self.lock:
-            c = dict(self.db.execute("SELECT name, value FROM counters"))
+            c = dict(self.db.execute("SELECT name, value FROM counters WHERE boot_id=?", (self.boot_id,)))
             queued = self.db.execute("SELECT count(*) FROM queue WHERE status='queued'").fetchone()[0]
             used = self._queued_bytes()
         return {**c, "queued": queued, "queued_bytes": used, "lost_unknown": self.loss_unknown,
                 "boot_id": self.boot_id, "sequence": self.seq}
 
     def _bump(self, name: str) -> None:
-        self.db.execute("UPDATE counters SET value = value + 1 WHERE name=?", (name,))
+        self.db.execute("UPDATE counters SET value = value + 1 WHERE boot_id=? AND name=?", (self.boot_id, name))
 
     def _queued_bytes(self) -> int:
         return self.db.execute("SELECT coalesce(sum(size), 0) FROM queue WHERE status='queued'").fetchone()[0]

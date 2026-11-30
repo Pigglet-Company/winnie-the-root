@@ -136,3 +136,7 @@ _Avoid_: repetido, conflicto
 **Conflicto**:
 Una identidad que llega con bytes distintos de los ya guardados, o una secuencia reutilizada. Se conserva lo primero recibido y se impugna la fuente.
 _Avoid_: duplicado, colisión de hash
+
+**Recepción tardía**:
+Un original que llega después de otro posterior de su mismo arranque. La cola lo explica; el orden se sigue dando por secuencia, no por llegada.
+_Avoid_: evento desordenado, retraso

@@ -20,5 +20,15 @@ Pruebas: `python3 -m unittest tests.test_it_contract tests.test_it_listener test
 Colector (`collector.py`, `store.py`, `enroll.py`; dependencias en `requirements.txt`): alta con token de un uso y huella,
 certificado de 7 días, revocación inmediata, una transacción PostgreSQL por registro y recibo Ed25519.
 
-Pendiente en H01:
-vista mínima de evento, recibo, cola, latido y reloj; aceptación de extremo a extremo.
+Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
+los mismos bytes si el colector no responde.
+
+Vista (`view.py`): por sensor, latido, temporizador del colector y monitor de red como fuentes
+distintas; arranques con sus faltas de secuencia; por evento, hora observada, recepción, desfase
+aparente, recibo y recepción tardía.
+
+```bash
+python3 it/view.py --dsn "$DSN" --tenant T1 --sensor S1 --events 20
+```
+
+Aceptación de extremo a extremo y límites medidos: [acceptance/H01](../acceptance/H01/README.md).

@@ -3,6 +3,7 @@ import base64
 import hashlib
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -53,6 +54,31 @@ class AgentTest(unittest.TestCase):
         self.assertEqual([i["sequence"] for i in items], [1, 2, 1])
         self.assertEqual(items[0]["boot_id"], items[1]["boot_id"])
         self.assertNotEqual(items[1]["boot_id"], items[2]["boot_id"])
+
+    def test_delivery_loop_retries_after_a_transport_failure_and_drains_the_queue(self):
+        a = self.agent()
+        a.emit("auth.result", AUTH, "A")
+        calls = []
+
+        def post(items):
+            calls.append(len(items))
+            if len(calls) == 1:
+                raise OSError("colector caído")
+            return [{"event_id": i["event_id"], "result": "accepted"} for i in items]
+        stop = a.start_delivery(post, idle_s=0.01, backoff_s=0.01)
+        for _ in range(200):
+            if a.state()["queued"] == 0:
+                break
+            threading.Event().wait(0.01)
+        stop.set()
+        self.assertEqual((a.state()["queued"], a.state()["acked"]), (0, 1))
+        self.assertGreaterEqual(len(calls), 2)
+
+    def test_counters_belong_to_their_boot(self):
+        a = self.agent()
+        a.emit("auth.result", AUTH, "A")
+        b = self.agent()
+        self.assertEqual((a.state()["produced"], b.state()["produced"]), (1, 0))
 
     def test_batches_respect_item_and_byte_limits(self):
         a = self.agent()
