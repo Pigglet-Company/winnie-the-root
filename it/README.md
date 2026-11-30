@@ -86,5 +86,21 @@ dice quién cerró (`client`, `listener`, `unknown`) y los bytes en cada sentido
 python3 it/case.py --dsn "$DSN" --tenant T1 --case DEMO-1 [--inferred]
 ```
 
+Custodia (`evidence.py`, H03b): el **original autorizado** (`POST /api/v1/cases/{id}/events/{event_id}/original`
+con `purpose`) devuelve los bytes exactos y su recibo sólo a quien tiene `raw.read` (rol
+`original_reader`, añadido al analista, o `custodian`) **para ese caso** (claim `raw_cases` del IdP); la
+anotación en la **cadena de custodia** va en la misma transacción que la lectura y, si falla, la lectura
+se bloquea (503). Los intentos denegados también entran en la cadena. La **exportación** (`POST
+…/exports` con `purpose`, `recipient`, `expires_at` ≤ 24 h; `export.create` + `raw.export` + MFA
+reciente) lee vistas y originales en una sola instantánea y genera el
+ZIP evidence/1 con los miembros del diseño §10, firma `manifest.json` y cada recibo con la clave del
+**custodio** (`--custodian-key`, distinta de la de recibos, cuya pública se pasa con `--receipt-pub`) y
+declara watermark (corte, última recepción, originales y `commit_xmin` de la instantánea), revisión de
+reglas, omisiones (artefactos) y **salvedades** (reloj, cobertura). Un original cuyo ID no sirve como
+nombre de miembro bloquea el sellado. La **entrega** (`POST …/exports/{export_id}/delivery` con `purpose`
+en el cuerpo, `raw.export` + MFA) anota el hash del manifiesto; una exportación caducada responde 410.
+El paquete sellado se guarda en `exports` sólo hasta su caducidad de descarga (el borrado llega con
+H03d). Todo intento, permitido o denegado, queda además en `admin_actions`.
+
 Aceptación de extremo a extremo y límites medidos: [acceptance/H01](../acceptance/H01/README.md);
 caso DEMO-1: [acceptance/H03](../acceptance/H03/README.md).

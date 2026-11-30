@@ -91,6 +91,18 @@ CREATE TABLE IF NOT EXISTS case_notes (
   actor text NOT NULL, at timestamptz NOT NULL, body jsonb NOT NULL,
   FOREIGN KEY (tenant_id, case_id) REFERENCES cases
 );
+-- Cadena de custodia: lecturas sensibles, exportaciones y entregas (diseño §10, «Privacidad, custodia…»).
+CREATE TABLE IF NOT EXISTS custody_log (
+  id bigserial PRIMARY KEY, at timestamptz NOT NULL, tenant_id text NOT NULL, case_id text NOT NULL,
+  actor text NOT NULL, role text NOT NULL, operation text NOT NULL, purpose text NOT NULL, object text NOT NULL,
+  decision text NOT NULL, manifest_sha256 text, recipient text
+);
+CREATE TABLE IF NOT EXISTS exports (
+  tenant_id text NOT NULL, export_id uuid NOT NULL, case_id text NOT NULL, created_by text NOT NULL,
+  created_at timestamptz NOT NULL, purpose text NOT NULL, recipient text NOT NULL, expires_at timestamptz NOT NULL,
+  key_id text NOT NULL, manifest_sha256 text NOT NULL, archive bytea NOT NULL,
+  PRIMARY KEY (tenant_id, export_id), FOREIGN KEY (tenant_id, case_id) REFERENCES cases
+);
 CREATE TABLE IF NOT EXISTS rejections (
   tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
   n bigint NOT NULL, PRIMARY KEY (tenant_id, sensor_id, reason, producer_version)
@@ -102,7 +114,8 @@ def new_signing_key() -> Ed25519PrivateKey:
     return Ed25519PrivateKey.generate()
 
 
-def _canon(obj: Any) -> str:
+def canonical(obj: Any) -> str:
+    """JSON canónico de los recibos: claves ordenadas, compacto, UTF-8."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
@@ -172,10 +185,10 @@ class Store:
         """Guarda un original con su recibo firmado dentro de la transacción en curso; devuelve el recibo."""
         envelope = envelope | POLICY | {"received_at": rfc3339(received), "expires_at": rfc3339(received + TTL)}
         receipt_id = str(uuid.uuid4())
-        body = _canon({"receipt_id": receipt_id, "collector": self.collector_id,
+        body = canonical({"receipt_id": receipt_id, "collector": self.collector_id,
                        "tenant_id": envelope["tenant_id"], "sensor_id": envelope["sensor_id"],
                        "event_id": envelope["event_id"], "raw_sha256": envelope["raw_sha256"],
-                       "context_sha256": hashlib.sha256(_canon(acquisition).encode()).hexdigest(),
+                       "context_sha256": hashlib.sha256(canonical(acquisition).encode()).hexdigest(),
                        "received_at": envelope["received_at"]})
         receipt = {"body": body, "sig": base64.b64encode(self.key.sign(body.encode())).decode()}
         envelope["provenance"] = dict(envelope.get("provenance") or {}) | {

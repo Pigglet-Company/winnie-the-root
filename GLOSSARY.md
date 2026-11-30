@@ -204,3 +204,33 @@ _Avoid_: abandonada, sondeo
 **Decisión del analista**:
 Actividad prevista, investigar o visibilidad insuficiente, con justificación y evidencias del propio caso.
 _Avoid_: veredicto, cierre del caso
+
+## Custodia
+
+**Original autorizado**:
+La lectura de los bytes exactos de un original de un caso, con su recibo, por quien tiene ese permiso y declara una finalidad. Si la lectura no puede quedar en la cadena de custodia, no se hace.
+_Avoid_: raw (a secas), descarga
+
+**Cadena de custodia**:
+El registro de cada lectura de un original autorizado, exportación y entrega: quién, con qué rol, para qué, sobre qué objeto, cuándo, la decisión y, si existe, el manifiesto.
+_Avoid_: log de acceso, auditoría (a secas)
+
+**Custodio**:
+Quien sella y entrega exportaciones. Firma con una clave propia, distinta de la de recibos del colector.
+_Avoid_: administrador, exportador
+
+**Exportación**:
+Un paquete evidence/1 de un caso hasta su corte, sellado por el custodio para un destinatario y una finalidad, que caduca. Se verifica fuera de línea sin el sistema.
+_Avoid_: expediente, informe, backup
+
+**Watermark**:
+Hasta dónde llega una exportación: el corte del caso, la última recepción incluida y el número de originales.
+_Avoid_: marca de agua (visible), versión
+
+**Salvedad**:
+Una limitación declarada en el manifiesto de una exportación (reloj corregido, hueco de visibilidad) que no la invalida. El resultado es «íntegro con salvedades».
+_Avoid_: error, aviso (es de visibilidad)
+
+**Entrega**:
+La salida de una exportación ya sellada hacia su destinatario. Se anota en la cadena de custodia; una exportación caducada no se entrega.
+_Avoid_: descarga, envío
