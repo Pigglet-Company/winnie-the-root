@@ -36,6 +36,12 @@ La web queda en <http://localhost:8080>. Parar: `docker compose down` (los volú
 
 ## Rutas señuelo
 
+| Inicio (`/`) | Acceso empleados (`/login`) |
+|---|---|
+| ![Página de inicio de la intranet ficticia](../../docs/img/web-inicio.png) | ![Formulario de acceso señuelo](../../docs/img/web-login.png) |
+
+_Capturas de la aceptación W06 en CI. La empresa y la intranet son ficticias._
+
 | Ruta | Qué simula | Evento |
 |---|---|---|
 | `/`, `/index.php` | Portada de la intranet | `request` |

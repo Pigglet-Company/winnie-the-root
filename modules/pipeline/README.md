@@ -90,6 +90,11 @@ mapa y países (paneles vacíos). GeoIP es un enriquecimiento opcional y no camb
 DB-IP publica una edición al mes: vuelve a ejecutar el script para actualizarla.
 
 ## 5. Dashboards
+
+![Dashboard con datos sintéticos](../../docs/img/dashboard.png)
+
+_Dashboard con el perfil `synthetic` (datos inventados; las vistas sensibles los marcan como `synthetic`). Captura de la aceptación W06 en CI._
+
 `dashboards/honeypot.ndjson` se genera con `python3 tools/build_dashboards.py`. Contiene: eventos totales,
 serie por hora y por día, top `attack_type`, técnicas y tácticas MITRE, top IPs, mapa, países, usuarios,
 contraseñas, comandos, paths y payloads web (los de contraseñas, comandos y payloads separan cada
