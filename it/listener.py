@@ -31,7 +31,7 @@ METHODS = {"GET": "read", "HEAD": "read", "OPTIONS": "read", "POST": "write", "P
 REASONS = {401: "Unauthorized", 400: "Bad Request", 411: "Length Required", 413: "Content Too Large",
            431: "Request Header Fields Too Large"}
 
-Emit = Callable[..., str]   # emit(kind, data, session_id, parent_event_id=None) -> event_id
+Emit = Callable[..., Optional[str]]   # emit(kind, data, session_id, parent_event_id=None) -> event_id o None si se perdió
 log = logging.getLogger("winnie.it.listener")
 
 
@@ -133,8 +133,14 @@ class Server(socketserver.ThreadingTCPServer):
         sock, addr = super().get_request()
         if self.tls is not None:
             sock.settimeout(IDLE_TIMEOUT_S)
-            sock = self.tls.wrap_socket(sock, server_side=True)
+            # Handshake diferido al hilo de la conexión: un cliente lento no bloquea la aceptación.
+            sock = self.tls.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
         return sock, addr
+
+    def finish_request(self, request, client_address):
+        if self.tls is not None:
+            request.do_handshake()
+        super().finish_request(request, client_address)
 
     def handle_error(self, request, client_address):
         # Sin traceback: podría arrastrar bytes del cliente al log.
@@ -162,9 +168,13 @@ def main() -> None:
     ap.add_argument("--queue", required=True, help="cola SQLite del agente (en volumen cifrado)")
     ap.add_argument("--tenant", required=True, help="tenant declarado; el colector lo coteja con el certificado")
     ap.add_argument("--sensor", required=True, help="sensor declarado; el colector lo coteja con el certificado")
+    ap.add_argument("--collector", help="URL del colector (https://…); sin ella la cola sólo se acumula")
+    ap.add_argument("--sensor-dir", help="directorio con la clave y el certificado de alta (enroll.py)")
     ap.add_argument("--allow-unencrypted-queue", action="store_true",
                     help="sólo laboratorio y pruebas: acepta la cola fuera de un volumen dm-crypt")
     a = ap.parse_args()
+    if bool(a.collector) != bool(a.sensor_dir):
+        ap.error("--collector y --sensor-dir van juntos")
     if a.host not in ("127.0.0.1", "::1") and not (a.cert and a.key):
         ap.error("fuera de loopback el listener exige TLS (--cert y --key)")
     from agent import Agent, on_encrypted_volume
@@ -172,6 +182,9 @@ def main() -> None:
         ap.error(f"la cola {a.queue} no está en un volumen cifrado (dm-crypt)")
     agent = Agent(a.queue, tenant_id=a.tenant, sensor_id=a.sensor)
     agent.start_heartbeat()
+    if a.collector:
+        from enroll import sender
+        agent.start_delivery(sender(a.collector, a.sensor_dir))
     srv = serve(a.host, a.port, agent.emit, tls_context(a.cert, a.key) if a.cert else None)
     log.info("escuchando en %s:%d perfil=%s", a.host, a.port, PROFILE)
     srv.serve_forever()

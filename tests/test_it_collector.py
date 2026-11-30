@@ -121,6 +121,16 @@ class CollectorTest(unittest.TestCase):
         with self.assertRaises(enroll.DeliveryError):
             enroll.sender(self.url, d)(items)
 
+    def test_a_client_stalling_the_tls_handshake_does_not_block_enrolment(self):
+        import socket
+        import time
+        staller = socket.create_connection(("127.0.0.1", self.srv.server_address[1]))
+        self.addCleanup(staller.close)
+        time.sleep(0.2)
+        t = time.monotonic()
+        self.enrolled()
+        self.assertLess(time.monotonic() - t, 5)
+
     def test_issued_certificate_is_short_lived(self):
         d = self.enrolled()
         from cryptography import x509

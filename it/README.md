@@ -7,7 +7,7 @@ colector mTLS → PostgreSQL. Vive aparte de `modules/` y no forma parte del bun
 | Pieza | Qué hace |
 |---|---|
 | `listener.py` | Señuelo HTTP mínimo: siempre 401 con desafío Basic. Límites antes de leer (8 KiB de cabecera, 64 KiB de cuerpo declarado, sin chunked). Minimiza antes de emitir: clase, resultado, sesión técnica y perfil; nunca ruta, cabeceras, cuerpo ni credencial. TLS obligatorio fuera de loopback. |
-| `agent.py` | Asigna event_id, boot y secuencia una vez y guarda los bytes exactos en SQLite (WAL). Exige volumen dm-crypt salvo `--allow-unencrypted-queue`. Lotes de 100 ítems / 1 MiB, resultado por ítem, cola de 256 MiB con pérdida contada e incidencia reservada, latido cada 10 s con contadores. |
+| `agent.py` | Asigna event_id, boot y secuencia una vez y guarda los bytes exactos en SQLite (WAL). Exige volumen dm-crypt salvo `--allow-unencrypted-queue`. Lotes de 100 ítems / 1 MiB, resultado por ítem, cola de 256 MiB con pérdida contada e incidencia reservada, latido cada 10 s con contadores por arranque (producidos, admitidos, repetidos, rechazados, en conflicto, perdidos, descartados). |
 | `contract.py` | Reglas del contrato v1.0 ([contracts/it-v1](../contracts/it-v1/README.md)). |
 
 ```bash
@@ -20,5 +20,16 @@ Pruebas: `python3 -m unittest tests.test_it_contract tests.test_it_listener test
 Colector (`collector.py`, `store.py`, `enroll.py`; dependencias en `requirements.txt`): alta con token de un uso y huella,
 certificado de 7 días, revocación inmediata, una transacción PostgreSQL por registro y recibo Ed25519.
 
-Pendiente en H01:
-vista mínima de evento, recibo, cola, latido y reloj; aceptación de extremo a extremo.
+Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
+los mismos bytes si el colector no responde.
+
+Vista (`view.py`): alertas de la regla `it.credential_presented` (cada presentación de credencial, con
+sus evidencias y recibo; un sondeo sin credencial no la dispara); por sensor, fuente impugnada si hay conflicto, latido, temporizador del colector y monitor de red como fuentes
+distintas; arranques con sus faltas de secuencia; por evento, hora observada, recepción, desfase
+aparente, recibo y recepción tardía.
+
+```bash
+python3 it/view.py --dsn "$DSN" --tenant T1 --sensor S1 --events 20
+```
+
+Aceptación de extremo a extremo y límites medidos: [acceptance/H01](../acceptance/H01/README.md).

@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Vista mínima del piloto IT (H01; diseño §9, «Salud y control» y «Tiempo y orden»).
+
+Por sensor, tres fuentes que no se mezclan:
+  latido    lo que el sensor declara en su último latido (producidos, en cola, perdidos…)
+  colector  lo que mide el colector con su propio reloj de recepción: activo, silencio y huecos
+  red       monitor de red: este candidato no tiene, y lo dice («sin_fuente»)
+Más arranques con sus faltas de secuencia, incidencias, rechazos y eventos de ciclo de vida.
+
+Por evento: hora observada tal cual, recepción del colector, desfase aparente, recibo y marca de
+«recepción tardía» si llegó tras otro posterior del mismo arranque.
+
+    python3 it/view.py --dsn ... --tenant T1 [--sensor S1 --events 20]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from agent import HEARTBEAT_S, rfc3339
+from store import Store
+
+MISSED = 3   # aviso a tres periodos
+RULE = "it.credential_presented"   # regla del piloto: una presentación de credencial abre alerta; un sondeo no
+
+
+def _parse(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def _faltas(seqs: list[int]) -> list[tuple[int, int]]:
+    out, expected = [], 1
+    for s in sorted(set(seqs)):
+        if s > expected:
+            out.append((expected, s - 1))
+        expected = s + 1
+    return out
+
+
+def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[str, Any]]:
+    now = now or datetime.now(timezone.utc)
+    limit = MISSED * HEARTBEAT_S
+    with st.connect() as c:
+        names = [r[0] for r in c.execute(
+            """SELECT sensor_id FROM originals WHERE tenant_id=%s UNION
+               SELECT sensor_id FROM sensor_certs WHERE tenant_id=%s ORDER BY 1""", (tenant, tenant))]
+        out = []
+        for s in names:
+            beats = c.execute("""SELECT received_at, raw FROM originals WHERE tenant_id=%s AND sensor_id=%s
+                                 AND kind='sensor.heartbeat' ORDER BY received_at""", (tenant, s)).fetchall()
+            huecos = [(a[0], b[0]) for a, b in zip(beats, beats[1:]) if (b[0] - a[0]).total_seconds() > limit]
+            if not beats:
+                col = {"state": "nunca_visto", "since": None, "huecos": []}
+            elif (now - beats[-1][0]).total_seconds() > limit:
+                col = {"state": "silencio", "since": beats[-1][0], "huecos": huecos}
+            else:
+                col = {"state": "activo", "since": None, "huecos": huecos}
+            boots = []
+            for boot, first, seqs in c.execute(
+                    """SELECT boot_id, min(received_at), array_agg(sequence) FROM originals
+                       WHERE tenant_id=%s AND sensor_id=%s GROUP BY boot_id ORDER BY 2, 1""", (tenant, s)):
+                boots.append({"boot_id": boot, "first_received_at": first, "received": len(seqs),
+                              "last_sequence": max(seqs), "faltas": _faltas(seqs)})
+            lifecycle = [json.loads(bytes(r[0])).get("event") for r in c.execute(
+                """SELECT raw FROM originals WHERE tenant_id=%s AND sensor_id=%s AND kind='sensor.lifecycle'
+                   ORDER BY received_at""", (tenant, s))]
+            incidents = c.execute("SELECT count(*) FROM incidents WHERE tenant_id=%s AND sensor_id=%s",
+                                  (tenant, s)).fetchone()[0]
+            rejections = dict(c.execute("""SELECT reason, sum(n)::bigint FROM rejections WHERE tenant_id=%s
+                                           AND sensor_id=%s GROUP BY 1""", (tenant, s)).fetchall())
+            latido = json.loads(bytes(beats[-1][1])) if beats else None
+            out.append({"sensor_id": s, "latido": latido, "colector": col, "red": {"state": "sin_fuente"},
+                        "boots": boots, "lifecycle": lifecycle, "incidents": incidents, "impugnada": incidents > 0,
+                        "rejections": rejections})
+    return out
+
+
+def alerts(st: Store, tenant: str) -> list[dict[str, Any]]:
+    """Alertas de la regla RULE: cada auth.result (presentación de credencial) con sus evidencias,
+    la propia presentación y la petición que la trajo, y el recibo del colector."""
+    with st.connect() as c:
+        rows = c.execute("""SELECT sensor_id, event_id, envelope, received_at, receipt_id FROM originals
+                            WHERE tenant_id=%s AND kind='auth.result' ORDER BY received_at""", (tenant,)).fetchall()
+    return [{"rule": RULE, "sensor_id": s, "session_id": env.get("session_id"), "received_at": rfc3339(rec),
+             "observed_at": env.get("observed_at"), "receipt_id": str(receipt),
+             "evidence": [str(eid)] + ([env["parent_event_id"]] if env.get("parent_event_id") else [])}
+            for s, eid, env, rec, receipt in rows]
+
+
+def events(st: Store, tenant: str, sensor: str, limit: int = 100) -> list[dict[str, Any]]:
+    with st.connect() as c:
+        rows = c.execute("""SELECT envelope, received_at, receipt_id FROM originals WHERE tenant_id=%s AND sensor_id=%s
+                            ORDER BY received_at DESC LIMIT %s""", (tenant, sensor, limit)).fetchall()
+    out = []
+    for env, received, receipt in rows:
+        obs = env.get("observed_at")
+        out.append({"event_id": env["event_id"], "kind": env["kind"], "session_id": env.get("session_id"),
+                    "parent_event_id": env.get("parent_event_id"), "boot_id": env["boot_id"],
+                    "sequence": env["sequence"], "observed_at": obs, "received_at": rfc3339(received),
+                    "apparent_skew_s": round((_parse(obs) - received).total_seconds()) if obs else None,
+                    "clock": env.get("clock"), "receipt_id": str(receipt), "_received": received})
+    for e in out:   # «recepción tardía»: llegó tras otro de secuencia mayor del mismo arranque
+        e["late"] = any(o["boot_id"] == e["boot_id"] and o["sequence"] > e["sequence"]
+                        and o["_received"] < e["_received"] for o in out)
+    for e in out:
+        del e["_received"]
+    return sorted(out, key=lambda e: (e["boot_id"], e["sequence"]))
+
+
+def main() -> None:
+    from store import new_signing_key
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dsn", required=True)
+    ap.add_argument("--tenant", required=True)
+    ap.add_argument("--sensor")
+    ap.add_argument("--events", type=int, default=20)
+    a = ap.parse_args()
+    st = Store(a.dsn, "view", new_signing_key())
+    for al in alerts(st, a.tenant):
+        if not a.sensor or al["sensor_id"] == a.sensor:
+            print(f"ALERTA {al['rule']} {al['sensor_id']} sesión={al['session_id']} obs={al['observed_at']}"
+                  f" rec={al['received_at']} recibo={al['receipt_id'][:8]} evidencias={','.join(al['evidence'])}")
+    for s in sensors(st, a.tenant):
+        if a.sensor and s["sensor_id"] != a.sensor:
+            continue
+        col, lat = s["colector"], s["latido"] or {}
+        print(f"{s['sensor_id']}: colector={col['state']}"
+              + (f" desde {rfc3339(col['since'])}" if col["since"] else "")
+              + f" · latido: producidos={lat.get('produced', '?')} en_cola={lat.get('queued', '?')}"
+              f" perdidos={lat.get('lost', '?')}{' (magnitud desconocida)' if lat.get('lost_unknown') else ''}"
+              f" · red={s['red']['state']} · incidencias={s['incidents']}{' (fuente impugnada)' if s['impugnada'] else ''}"
+              f" · rechazos={s['rejections']}")
+        for b, e in col["huecos"]:
+            print(f"   hueco {rfc3339(b)} → reanudado {rfc3339(e)}")
+        for b in s["boots"]:
+            print(f"   arranque {b['boot_id']} desde {rfc3339(b['first_received_at'])}: {b['received']} recibidos,"
+                  f" faltan {b['faltas'] or 'ninguna'}")
+        for e in events(st, a.tenant, s["sensor_id"], a.events):
+            print(f"   {e['boot_id'][:8]}#{e['sequence']:<5} {e['kind']:<18} obs={e['observed_at']}"
+                  f" rec={e['received_at']} desfase≈{e['apparent_skew_s']}s reloj={e['clock']['state']}"
+                  f" recibo={e['receipt_id'][:8]}{' recepción-tardía' if e['late'] else ''}")
+
+
+if __name__ == "__main__":
+    main()

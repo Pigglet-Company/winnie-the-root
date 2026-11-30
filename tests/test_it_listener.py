@@ -124,6 +124,30 @@ class ListenerTlsTest(unittest.TestCase):
         self.assertEqual(c.getresponse().status, 401)
         self.assertEqual(sink.records[0]["kind"], "protocol.request")
 
+    def test_a_client_stalling_the_tls_handshake_does_not_block_others(self):
+        import ssl
+        import subprocess
+        import tempfile
+        import time
+        d = tempfile.mkdtemp()
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj",
+                        "/CN=localhost", "-keyout", f"{d}/k.pem", "-out", f"{d}/c.pem"],
+                       check=True, capture_output=True)
+        srv = listener.serve("127.0.0.1", 0, Sink(), listener.tls_context(f"{d}/c.pem", f"{d}/k.pem"))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        staller = socket.create_connection(("127.0.0.1", srv.server_address[1]))   # no envía ClientHello
+        self.addCleanup(staller.close)
+        time.sleep(0.2)
+        ctx = ssl.create_default_context(cafile=f"{d}/c.pem")
+        c = http.client.HTTPSConnection("localhost", srv.server_address[1], context=ctx, timeout=3)
+        self.addCleanup(c.close)
+        t = time.monotonic()
+        c.request("GET", "/")
+        self.assertEqual(c.getresponse().status, 401)
+        self.assertLess(time.monotonic() - t, 2)
+
 
 class ListenerToQueueTest(unittest.TestCase):
     def test_secret_never_reaches_the_queue_files(self):

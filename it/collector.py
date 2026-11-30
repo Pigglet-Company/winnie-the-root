@@ -237,9 +237,14 @@ class Server(ThreadingHTTPServer):
         super().__init__(addr, handler)
 
     def get_request(self):
+        # El handshake no se hace aquí (hilo de aceptación): un cliente lento bloquearía a todos.
         sock, addr = super().get_request()
         sock.settimeout(10)
-        return self.ctx.wrap_socket(sock, server_side=True), addr
+        return self.ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+
+    def finish_request(self, request, client_address):
+        request.do_handshake()   # ya en el hilo de la conexión
+        super().finish_request(request, client_address)
 
     def handle_error(self, request, client_address):
         log.warning("conexión terminada con error")
@@ -285,7 +290,8 @@ def main() -> None:
         print(st.create_token(a.tenant, a.sensor) if a.cmd == "token" else f"revocados: {st.revoke(a.tenant, a.sensor)}")
         return
     key = serialization.load_pem_private_key(Path(a.receipt_key).read_bytes(), None)
-    assert isinstance(key, Ed25519PrivateKey)
+    if not isinstance(key, Ed25519PrivateKey):
+        ap.error("la clave de recibos debe ser Ed25519")
     st = Store(a.dsn, a.collector_id, key)
     st.migrate()
     log.info("colector %s en %s:%d", a.collector_id, a.host, a.port)

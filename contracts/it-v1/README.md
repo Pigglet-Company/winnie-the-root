@@ -26,9 +26,9 @@ calcula el colector.
 
 ## Resultado por ítem
 
-`accepted` (con recibo) · `duplicate` (mismo id y bytes: primer recibo) · `conflict` (mismo id con
+`accepted` (con recibo) · `duplicate` (mismo id, bytes y sensor: primer recibo) · `conflict` (mismo id con
 otros bytes, o secuencia reutilizada: se conserva lo primero) · `rejected` (identidad, tamaño o
-contrato) · `retry` (fallo transitorio). El agente sólo libera un ítem con recibo.
+contrato) · `retry` (fallo transitorio al guardar ese ítem; sin recibo). El agente sólo libera un ítem con recibo.
 
 ## Límites iniciales (V2, «Salud y control»)
 
