@@ -66,7 +66,7 @@ Corregido en este corte, cada punto con su prueba:
 
 - El volumen cifrado se comprueba (`on_encrypted_volume`), pero la prueba con dm-crypt real pide una VM de sensor.
 - El monitor de red no existe en este candidato; la vista lo muestra como `sin_fuente` y no lo infiere.
-- Los servidores usan un hilo por conexión sin tope; acotarlo corresponde a H02.
+- Los servidores usan un hilo por conexión sin tope; acotarlo corresponde a H02 (hecho en H02e: 64 por servidor).
 - La clave de la CA vive en el host del colector.
 - `lost_unknown` (el contador no se pudo escribir) vive en memoria: si el agente cae antes del siguiente latido, se pierde con él.
 - El registro de adquisición guarda `config_ref` (`it-minimo-v1`) sin digest de la instantánea de configuración (P1): pendiente de la configuración firmada de H02.

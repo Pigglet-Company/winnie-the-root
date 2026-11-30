@@ -7,6 +7,8 @@ arrancarlo, saber qué debería ver y qué falta todavía. Los detalles técnico
 > **Estado descrito:** `main` en `7d11de5` (W01–W04 y capturas como evidencia integradas), más las PR
 > apiladas de W05 (cortes 1–3: contabilidad exacta por fuente, identidad por ocurrencia, estado de cada
 > subida y pérdida del señuelo web declarada).
+> Además, las PR apiladas del piloto IT: H01 (cortes 1–3) y H02 (cortes 1–5: identidad y revocación,
+> gestión con MFA, perfil firmado, plugins aislados y contención exterior del sensor).
 > Actualizado el 30-11-2026.
 > Si este bloque no coincide con el último trabajo cerrado, la guía está desactualizada.
 
@@ -157,6 +159,7 @@ prueba que documenta a propósito una carencia conocida (ver §5).
 | Cada señuelo guarda sus registros en su propio almacén; los demás no pueden leerlo, cambiarlo ni borrarlo, y Vector solo puede leer | `./scripts/volume_usage.sh` muestra cada almacén y su cuota | Verificado en CI con Docker y los usuarios reales de cada señuelo (W04) |
 | Las contraseñas, comandos, sesiones y ficheros del intruso se guardan como pruebas: cada fichero queda con su huella (hash), se detecta si alguien lo cambia, se borra a los 90 días salvo que un caso lo bloquee y cada borrado queda anotado | `./scripts/evidence.py manifest` y `./scripts/evidence.py retention` | Verificado en CI con Docker, incluida una alteración provocada (W04) |
 | Los señuelos no pueden abrir conexiones hacia Internet, hacia el ordenador que los aloja, hacia los metadatos de la nube ni entre ellos; si las reglas se instalan a medias, la salida queda cerrada | `./scripts/check_egress.sh` | Verificado en CI con Docker, incluido un fallo provocado a medias (W04). Es la prueba del laboratorio, no la de un sensor real (H02) |
+| Piloto IT: un sensor sólo puede hablar con su buzón; la gestión se hace desde una API aparte con el login de la empresa y doble factor; cada cambio de configuración va firmado y se ve si el sensor lo aplicó; un servicio colgado no tumba a los demás; y hay un procedimiento para cortar un sensor desde fuera | [docs/it-containment.md](it-containment.md) y [acceptance/H02](../acceptance/H02/README.md) | Verificado por pruebas automáticas, con las reglas de red cargadas de verdad en una red de prueba (H02, en PR). Falta la prueba en la infraestructura real del piloto, que hace una persona |
 
 ## 5. Problemas conocidos del estado actual
 
@@ -178,7 +181,7 @@ El contrato completo está en [design.md](design.md). Resumen:
 | **Contención** | W04 ✔ | Cada servicio escribe solo en su sitio, con cuotas; un señuelo comprometido no contamina a los demás |
 | **Contabilidad** | W05 (cortes 1–3 en PR) | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
 | **Entrega académica (TFM)** | W06 | Una segunda persona produce una interacción ficticia, la sigue hasta el panel y explica la clasificación y cualquier hueco |
-| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02–H05 | Sensores con identidad propia, consola para el SOC, expedientes verificables offline, instalación y actualización firmadas, piloto con un cliente |
+| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03–H05 | Sensores con identidad propia, consola para el SOC, expedientes verificables offline, instalación y actualización firmadas, piloto con un cliente |
 | **Producto comercial** | Cierre H05 | Versión on-prem soportada que un cliente puede instalar, operar, actualizar y retirar |
 | **Opcionales** | H06, H07 | Analítica con ML y modalidades gestionada/híbrida/OT, cada una con su propia puerta de aprobación |
 

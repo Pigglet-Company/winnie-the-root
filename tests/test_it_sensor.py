@@ -5,6 +5,7 @@ import os
 import signal
 import socket
 import ssl
+import sys
 import tempfile
 import time
 import unittest
@@ -121,6 +122,31 @@ class SupervisorTest(unittest.TestCase):
         self.assertTrue(wait(lambda: any(i["kind"] == "protocol.request" for i in self.agent.batch())))
         req = [i for i in self.agent.batch() if i["kind"] == "protocol.request"][-1]
         self.assertTrue(req["provenance"]["config_ref"].startswith("profile-r2-"))
+
+    def test_a_compromised_plugin_can_only_send_interaction_records(self):
+        """Un plugin comprometido escribe lo que quiera por su salida: ni latidos ni acciones de gestión
+        falsas, y una línea sin fin no agota la memoria del supervisor: se reinicia."""
+        script = (
+            "import json,sys,time\n"
+            "w=lambda m: (sys.stdout.write(json.dumps(m)+'\\n'), sys.stdout.flush())\n"
+            "w({'tick':1})\n"
+            "for k in ('sensor.heartbeat','admin.action','config.change','collector.receipt'):\n"
+            "    w({'kind':k,'data':{},'session':None})\n"
+            "w({'kind':'protocol.request','data':{},'session':'s1','ref':'r1'})\n"
+            "w({'kind':'auth.result','data':{},'session':'s1','parent':'r1'})\n"
+            "w({'kind':'auth.result','data':{},'session':'s1','parent':'r1'})\n"
+            "sys.stdout.write('x'*(4<<20)); sys.stdout.flush(); time.sleep(30)\n")
+        real = sensor.Plugin.command
+        sensor.Plugin.command = lambda p: [sys.executable, "-c", script] if p.name == "http-basic" else real(p)
+        self.addCleanup(setattr, sensor.Plugin, "command", real)
+        self.sup.apply(self.profile(http_basic_tls={"enabled": False}))
+        self.assertTrue(wait(lambda: self.sup.status()["http-basic"]["restarts"] >= 1, timeout=15),
+                        "la línea sin fin reinicia el plugin")
+        kinds = self.kinds()
+        self.assertTrue(set(kinds) <= {"protocol.request", "auth.result"}, kinds)
+        self.assertEqual(kinds[:3], ["protocol.request", "auth.result", "auth.result"],
+                         "dos hijos del mismo padre entran los dos")
+        self.assertGreaterEqual(self.agent.state()["discarded"], 4)
 
     def test_the_heartbeat_carries_plugin_health(self):
         self.sup.apply(self.profile(http_basic_tls={"enabled": False}))

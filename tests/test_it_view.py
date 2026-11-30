@@ -126,6 +126,19 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(al["evidence"], [auth, req])
         self.assertTrue(al["receipt_id"])
 
+    def test_a_relation_never_crosses_tenants(self):
+        a = self.agent()
+        req = a.emit("protocol.request", {"class": "read", "credential": "present", "outcome": "challenged",
+                                          "status": 401, "profile": "it-minimo"}, "A")
+        self.push(a)
+        other = agent_mod.Agent(str(Path(tempfile.mkdtemp()) / "q.db"), tenant_id="T2", sensor_id="S1", now=self.sc)
+        auth = other.emit("auth.result", AUTH, "A", req)   # el sensor de T2 cita un evento de T1
+        other.settle(self.st.ingest(ID | {"tenant_id": "T2"}, other.batch()))
+        (al,) = view.alerts(self.st, "T2")
+        self.assertEqual((al["evidence"], al["parent"]), ([auth], "pendiente"),
+                         "el padre sólo se resuelve dentro del tenant: uno ajeno es como uno que no llegó")
+        self.assertEqual(view.alerts(self.st, "T1"), [])
+
     def test_a_conflict_impugns_its_source(self):
         a = self.agent()
         a.emit("auth.result", AUTH, "A")

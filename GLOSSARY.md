@@ -140,3 +140,33 @@ _Avoid_: duplicado, colisión de hash
 **Recepción tardía**:
 Un original que llega después de otro posterior de su mismo arranque. La cola lo explica; el orden se sigue dando por secuencia, no por llegada.
 _Avoid_: evento desordenado, retraso
+
+## Control de flota
+
+**Credencial del sensor**:
+El certificado de corta vida con el que un sensor se identifica ante el buzón: activa, revocada o caducada.
+_Avoid_: credencial a secas (una credencial presentada es la del atacante), certificado del cliente
+
+**Perfil de sensor**:
+Lo que debe correr en un sensor concreto: qué plugins y con qué campos. Lo firma la gestión y lo aplica el sensor; tiene revisión deseada, aplicada y de error.
+_Avoid_: perfil a secas (es el de despliegue), configuración, política
+
+**Catálogo de plugins**:
+El vocabulario cerrado de plugins y campos tipados que un perfil de sensor puede nombrar.
+_Avoid_: manifiesto (es el de una ejecución), esquema
+
+**Declarado por el sensor**:
+Lo que sólo sabemos porque el guest lo dice, como el perfil aplicado o la salud de sus plugins. Un sensor comprometido puede mentir en ello.
+_Avoid_: estado real, confirmado
+
+**Matriz de conectividad**:
+La lista exacta de lo que puede salir de la tarjeta de red de un sensor y de quién puede llegarle. Se aplica fuera del guest.
+_Avoid_: firewall del sensor, reglas
+
+**Monitor de red**:
+La fuente de salud exterior al guest: lo que la pasarela cuenta que el sensor envió, recibió e intentó sin permiso.
+_Avoid_: telemetría de red, latido de red
+
+**Corte**:
+Dejar a un sensor sin red alguna, conexiones abiertas incluidas, desde fuera del guest.
+_Avoid_: aislamiento (lo es también la matriz), apagado

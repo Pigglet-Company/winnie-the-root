@@ -1,4 +1,5 @@
 """Perfil declarativo firmado: revisiones deseado/aplicado/error con If-Match (H02; diseño §9 «Salud y control»)."""
+import base64
 import http.client
 import json
 import tempfile
@@ -100,6 +101,17 @@ class ProfileApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["plugins"]["http-basic"]["fields"]["port"]["type"], "int")
 
+    def test_the_manifest_comes_signed_with_the_profile_key(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.admin.server_address[1], timeout=5)
+        self.addCleanup(c.close)
+        c.request("GET", "/api/v1/manifest", headers={"Authorization": "Bearer " + self.idp.token(roles=["admin"])})
+        r = c.getresponse()
+        body = json.loads(r.read())
+        sig = r.getheader("Winnie-Signature")
+        self.assertIsNotNone(sig, "el formulario puede comprobar que el vocabulario es el firmado")
+        self.pkey.public_key().verify(base64.b64decode(sig), profile.canonical(body))
+        self.assertEqual(profile.manifest_digest(body), profile.manifest_digest(profile.load_manifest()))
+
     def test_writing_a_profile_needs_the_current_etag(self):
         status, etag, body = self.call("GET", "/api/v1/sensors/S1/profile")
         self.assertEqual((status, etag, body["desired"], body["applied"]), (200, '"0"', None, None))
@@ -131,6 +143,7 @@ class ProfileApiTest(unittest.TestCase):
         enroll.sync_profile(self.url, self.sdir, applier)
         _, _, state = self.call("GET", "/api/v1/sensors/S1/profile")
         self.assertEqual((state["applied"]["revision"], state["error"]), (2, None))
+        self.assertEqual(state["declared_by"], "sensor", "aplicado y error los declara el guest, que puede mentir")
 
     def test_a_profile_the_sensor_refuses_shows_as_error_and_keeps_what_was_applied(self):
         self.put(ON, '"0"')

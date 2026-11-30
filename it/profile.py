@@ -2,7 +2,7 @@
 
 La gestión publica revisiones del perfil deseado firmadas con su clave Ed25519. El sensor sólo aplica un
 documento firmado por esa clave, emitido para su propia identidad, de revisión posterior a la aplicada y
-válido contra el manifiesto. Sólo hay campos tipados del manifiesto: ninguna orden ni texto libre que
+válido contra el catálogo de plugins. Sólo hay campos tipados del catálogo: ninguna orden ni texto libre que
 ejecutar. El sensor informa de la revisión aplicada o del error por el buzón.
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ def manifest_digest(manifest: dict[str, Any]) -> str:
 
 
 def validate(manifest: dict[str, Any], plugins: Any) -> None:
-    """El perfil sólo nombra plugins y campos del manifiesto, con su tipo y rango."""
+    """El perfil sólo nombra plugins y campos del catálogo de plugins, con su tipo y rango."""
     if not isinstance(plugins, dict):
         raise ProfileError("plugins_not_object")
     for name, conf in plugins.items():

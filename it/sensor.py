@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sensor IT: supervisor de plugins aislados bajo el perfil aplicado (H02; diseño §9 «Salud y control»).
 
-Cada plugin del manifiesto corre en su propio proceso, con límites de memoria y descriptores, y sólo
+Cada plugin del catálogo corre en su propio proceso, con límites de memoria y descriptores, y sólo
 habla con el supervisor por una tubería de líneas JSON. El supervisor es el único que escribe en la cola
 del agente: aplica la cuota de eventos por segundo de cada plugin (lo que la excede se cuenta como
 descartado, nunca corta el servicio), vigila el pulso de cada proceso (sin pulso: «sin_respuesta»),
@@ -28,6 +28,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import IO, Any, Optional
 
+import contract
 import profile
 
 TICK_S = 0.5
@@ -36,6 +37,7 @@ MAX_BACKOFF_S = 30.0
 MEM_LIMIT = 256 * 1024 * 1024
 FD_LIMIT = 256
 PARENTS_KEPT = 1024
+MAX_LINE = 64 * 1024   # un registro del plugin nunca se acerca; una línea mayor es un plugin que no cumple
 TLS_PLUGINS = {"http-basic-tls"}
 log = logging.getLogger("winnie.it.sensor")
 
@@ -65,6 +67,7 @@ class Plugin:
         self.proc: Optional[subprocess.Popen] = None
         self.state, self.restarts, self.last_tick = "arrancando", 0, 0.0
         self.stopping = threading.Event()
+        self.spawn_lock = threading.Lock()   # stop() no puede colarse entre comprobar `stopping` y lanzar
         self.bucket = Bucket(conf["max_events_per_s"])
         self.parents: OrderedDict[str, Optional[str]] = OrderedDict()   # ref local -> event_id
         self.thread = threading.Thread(target=self.run, daemon=True, name=f"plugin-{name}")
@@ -81,10 +84,15 @@ class Plugin:
         backoff = 0.5
         while not self.stopping.is_set():
             started = time.monotonic()
-            try:
-                self.proc = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                             stderr=subprocess.DEVNULL, close_fds=True)
-            except OSError:
+            with self.spawn_lock:
+                if self.stopping.is_set():
+                    break
+                try:
+                    self.proc = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                 stderr=subprocess.DEVNULL, close_fds=True)
+                except OSError:
+                    self.proc = None
+            if self.proc is None:
                 self.state = "error"
                 self.stopping.wait(backoff)
                 continue
@@ -101,7 +109,11 @@ class Plugin:
             self.stopping.wait(backoff)
 
     def pump(self, out: IO[bytes]) -> None:
-        for line in out:
+        while line := out.readline(MAX_LINE + 1):
+            if len(line) > MAX_LINE:
+                log.warning("plugin %s: línea de más de %d bytes; se reinicia", self.name, MAX_LINE)
+                self.proc.kill()
+                return
             try:
                 msg = json.loads(line)
             except ValueError:
@@ -116,9 +128,13 @@ class Plugin:
                 self.record(msg)
 
     def record(self, msg: dict[str, Any]) -> None:
+        if msg["kind"] not in contract.INTERACTION:   # latidos, cambios de configuración y gestión son del supervisor
+            log.warning("plugin %s: tipo %r no permitido a un plugin", self.name, msg["kind"])
+            self.sup.agent.discard()
+            return
         ref, parent = msg.get("ref"), msg.get("parent")
         if parent is not None:
-            parent = self.parents.pop(parent, None)
+            parent = self.parents.get(parent)
             if parent is None:   # el padre no entró (cuota): el hijo tampoco, y se cuenta
                 self.sup.agent.discard()
                 return
@@ -132,8 +148,9 @@ class Plugin:
                 self.parents.popitem(last=False)
 
     def stop(self) -> None:
-        self.stopping.set()
-        proc = self.proc
+        with self.spawn_lock:
+            self.stopping.set()
+            proc = self.proc
         if proc is not None and proc.poll() is None:
             proc.terminate()
             try:
@@ -161,7 +178,7 @@ class Supervisor:
         agent.health = self.health
 
     def effective(self, plugins: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        """Configuración completa de cada plugin: lo del perfil sobre los valores por defecto del manifiesto."""
+        """Configuración completa de cada plugin: lo del perfil sobre los valores por defecto del catálogo."""
         out = {}
         for name, spec in self.manifest["plugins"].items():
             defaults = {k: f.get("default") for k, f in spec["fields"].items()}

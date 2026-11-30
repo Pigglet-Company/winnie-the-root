@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS profile_status (
   tenant_id text NOT NULL, sensor_id text NOT NULL, applied_revision int, applied_at timestamptz,
   error_revision int, error_reason text, reported_at timestamptz NOT NULL, PRIMARY KEY (tenant_id, sensor_id)
 );
+CREATE TABLE IF NOT EXISTS network_observations (
+  id bigserial PRIMARY KEY, tenant_id text NOT NULL, sensor_id text NOT NULL, reported_by text NOT NULL,
+  received_at timestamptz NOT NULL, from_sensor bigint NOT NULL, to_sensor bigint NOT NULL, dropped jsonb NOT NULL
+);
 CREATE TABLE IF NOT EXISTS rejections (
   tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
   n bigint NOT NULL, PRIMARY KEY (tenant_id, sensor_id, reason, producer_version)
@@ -221,12 +225,17 @@ class Store:
         with self.connect() as c:
             c.execute("INSERT INTO sensor_certs VALUES (%s,%s,%s,%s,NULL)", (serial, tenant_id, sensor_id, not_after))
 
-    def replace_cert(self, old_serial: str, serial: str, tenant_id: str, sensor_id: str, not_after: datetime) -> None:
-        """Renovación: el nuevo y la retirada del anterior en una transacción."""
+    def replace_cert(self, old_serial: str, serial: str, tenant_id: str, sensor_id: str, not_after: datetime) -> bool:
+        """Renovación: el nuevo y la retirada del anterior en una transacción. Si el anterior ya no está
+        vigente (una revocación llegó mientras se firmaba), no se emite nada: la revocación gana."""
         with self.connect() as c:
-            c.execute("UPDATE sensor_certs SET revoked_at=%s WHERE serial=%s AND revoked_at IS NULL",
-                      (self.now(), old_serial))
+            retired = c.execute("""UPDATE sensor_certs SET revoked_at=%s WHERE serial=%s AND tenant_id=%s
+                                   AND sensor_id=%s AND revoked_at IS NULL""",
+                                (self.now(), old_serial, tenant_id, sensor_id)).rowcount
+            if retired != 1:
+                return False
             c.execute("INSERT INTO sensor_certs VALUES (%s,%s,%s,%s,NULL)", (serial, tenant_id, sensor_id, not_after))
+            return True
 
     def revoke(self, tenant_id: str, sensor_id: str) -> int:
         """Revoca todos los certificados vigentes del sensor; efecto en la siguiente petición."""
@@ -250,6 +259,15 @@ class Store:
                       (self.now(), tenant_id, actor, operation, target, json.dumps(mfa), outcome, reason,
                        before_ref, after_ref))
 
+    # -- monitor de red (contadores de la pasarela, fuera del guest) -------------------------------
+    def record_network(self, tenant_id: str, sensor_id: str, reported_by: str, seen: dict[str, Any]) -> None:
+        with self.connect() as c:
+            c.execute("""INSERT INTO network_observations (tenant_id, sensor_id, reported_by, received_at,
+                                                           from_sensor, to_sensor, dropped)
+                         VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                      (tenant_id, sensor_id, reported_by, self.now(), seen["from_sensor"], seen["to_sensor"],
+                       json.dumps(seen["dropped"])))
+
     def admin_actions(self, tenant_id: str) -> list[dict[str, Any]]:
         with self.connect() as c:
             rows = c.execute("""SELECT at, actor, operation, target, mfa, outcome, reason, before_ref, after_ref
@@ -270,7 +288,10 @@ class Store:
         applied = {"revision": st[0], "applied_at": st[1]} if st and st[0] is not None else None
         error = ({"revision": st[2], "reason": st[3]} if st and st[2] is not None
                  and (applied is None or st[2] > applied["revision"]) else None)
-        return {"desired": desired, "applied": applied, "error": error, "reported_at": st[4] if st else None}
+        # «aplicado» y «error» son declaraciones del sensor (diseño: un sensor válido puede mentir); el
+        # contraste exterior es el monitor de red de la vista.
+        return {"desired": desired, "applied": applied, "error": error, "reported_at": st[4] if st else None,
+                "declared_by": "sensor"}
 
     def profile_revision(self, tenant_id: str, sensor_id: str, revision: int) -> dict[str, Any] | None:
         with self.connect() as c:

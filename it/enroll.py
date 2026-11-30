@@ -25,6 +25,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509.oid import NameOID
 
+IDENTITY = "sensor.pem"   # certificado y clave del sensor, juntos: se renuevan con un solo renombrado
+
 
 class EnrollError(Exception):
     pass
@@ -146,27 +148,24 @@ def _key_and_csr() -> tuple[ec.EllipticCurvePrivateKey, str]:
 
 
 def _install(directory: Path, key: ec.EllipticCurvePrivateKey, cert_pem: str) -> None:
-    """Cada fichero se sustituye por renombrado, así que ninguno queda truncado. Si el proceso se corta
-    entre los dos renombrados, la pareja no casa y el sensor necesita un alta nueva."""
-    for name, data, mode in (("sensor.key", key.private_bytes(serialization.Encoding.PEM,
-                                                               serialization.PrivateFormat.PKCS8,
-                                                               serialization.NoEncryption()), 0o600),
-                             ("sensor.crt", cert_pem.encode(), 0o644)):
-        tmp = directory / (name + ".new")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-    os.replace(directory / "sensor.key.new", directory / "sensor.key")
-    os.replace(directory / "sensor.crt.new", directory / "sensor.crt")
+    """Certificado y clave van en un solo fichero que se sustituye con un único renombrado: si el
+    proceso se corta, queda la pareja vieja o la nueva, nunca una mezcla que obligue a un alta nueva."""
+    data = cert_pem.encode() + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                 serialization.NoEncryption())
+    tmp = directory / (IDENTITY + ".new")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, directory / IDENTITY)
 
 
 def client_context(directory: Path) -> ssl.SSLContext:
     directory = Path(directory)
     ctx = ssl.create_default_context(cafile=str(directory / "ca.crt"))
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.load_cert_chain(directory / "sensor.crt", directory / "sensor.key")
+    ctx.load_cert_chain(directory / IDENTITY)
     return ctx
 
 

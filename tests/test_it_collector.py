@@ -144,18 +144,51 @@ class CollectorTest(unittest.TestCase):
         old = self.dir / "old"
         shutil.copytree(d, old)
         enroll.renew(self.url, d)
-        self.assertNotEqual((d / "sensor.crt").read_bytes(), (old / "sensor.crt").read_bytes())
+        self.assertNotEqual((d / enroll.IDENTITY).read_bytes(), (old / enroll.IDENTITY).read_bytes())
         a = self.agent()
         a.emit("auth.result", AUTH, "A")
         with self.assertRaises(enroll.DeliveryError):
             a.deliver(enroll.sender(self.url, old))
         self.assertEqual(a.deliver(enroll.sender(self.url, d))[0]["result"], "accepted")
 
+    def test_a_renewal_cut_short_while_installing_keeps_a_working_identity(self):
+        d = self.enrolled()
+        real, calls = enroll.os.replace, []
+
+        def dies_on_the_second_rename(*args):
+            calls.append(args)
+            if len(calls) == 2:
+                raise OSError("el proceso se corta aquí")
+            return real(*args)
+        enroll.os.replace = dies_on_the_second_rename
+        try:
+            enroll.renew(self.url, d)
+        except OSError:
+            pass
+        finally:
+            enroll.os.replace = real
+        enroll.client_context(d)   # la pareja clave-certificado casa: la vieja o la nueva, nunca mezcladas
+
     def test_a_revoked_sensor_cannot_renew(self):
         d = self.enrolled()
         self.store.revoke("T1", "S1")
         with self.assertRaises(enroll.EnrollError):
             enroll.renew(self.url, d)
+
+    def test_a_revocation_during_renewal_wins(self):
+        d = self.enrolled()
+        checked = self.store.cert_active
+
+        def revoked_right_after_the_check(*args):
+            ok = checked(*args)
+            self.store.revoke("T1", "S1")   # la revocación llega mientras se firma el certificado nuevo
+            return ok
+        self.store.cert_active = revoked_right_after_the_check
+        with self.assertRaises(enroll.EnrollError):
+            enroll.renew(self.url, d)
+        self.store.cert_active = checked
+        import view
+        self.assertEqual([s["credencial"] for s in view.sensors(self.store, "T1")], ["revocada"])
 
     def test_revocation_applies_to_the_next_batch_on_an_open_connection(self):
         d = self.enrolled()
@@ -193,7 +226,7 @@ class CollectorTest(unittest.TestCase):
     def test_issued_certificate_is_short_lived(self):
         d = self.enrolled()
         from cryptography import x509
-        cert = x509.load_pem_x509_certificate((d / "sensor.crt").read_bytes())
+        cert = x509.load_pem_x509_certificate((d / enroll.IDENTITY).read_bytes())
         life = cert.not_valid_after_utc - datetime.now(timezone.utc)
         self.assertLessEqual(life.days, collector.CERT_DAYS)
         names = {a.oid._name: a.value for a in cert.subject}

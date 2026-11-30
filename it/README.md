@@ -15,7 +15,7 @@ python3 it/listener.py --host 0.0.0.0 --port 8443 --cert c.pem --key k.pem \
   --queue /srv/winnie-queue/queue.db --tenant T1 --sensor S1
 ```
 
-Pruebas: `python3 -m unittest tests.test_it_contract tests.test_it_listener tests.test_it_agent`.
+Pruebas: `python3 -m unittest discover -s tests -p 'test_it_*.py'`.
 
 Colector (`collector.py`, `store.py`, `enroll.py`; dependencias en `requirements.txt`): alta con token de un uso y huella,
 certificado de 7 días renovable con el vigente (`enroll.py --renew`; el anterior queda retirado), revocación
@@ -26,25 +26,36 @@ sensores.
 Gestión (`admin.py`, `oidc.py`): API distinta del buzón de sensores, en otra dirección y puerto. Autentica
 con un token OIDC del IdP del cliente (ES256/RS256 del JWKS configurado; nunca `none` ni HMAC). El tenant sale
 del token y un objeto ajeno responde igual que uno inexistente. Roles → permisos: `operator` fleet.read,
-`responder` fleet.read + fleet.revoke, `admin` fleet.read + fleet.write, `analyst` events.read. Revocar y dar de
-alta exigen MFA reciente (`amr` con `mfa`, `auth_time` de menos de 15 min). Cada escritura, permitida o
+`responder` fleet.read + fleet.revoke, `admin` fleet.read + fleet.write, `analyst` events.read, `monitor` network.report. Toda sesión de persona
+exige MFA (`amr` con `mfa`); revocar, dar de alta y publicar perfiles, además, MFA reciente (`auth_time` de
+menos de 15 min). `monitor` es la cuenta de servicio de la pasarela y sólo puede informar contadores. Cada escritura, permitida o
 denegada, queda en `admin_actions` con actor, tenant, operación, objetivo y contexto MFA.
 
 Perfil declarativo (`profile.py`, `manifest.json`): la gestión publica revisiones del perfil deseado firmadas
 con Ed25519 (`PUT /api/v1/sensors/{id}/profile` con `If-Match` de la revisión vigente; sin él, 428; con una
-obsoleta, 412 y la vigente). El formulario sale del manifiesto (`GET /api/v1/manifest`): sólo plugins y campos
+obsoleta, 412 y la vigente). El formulario sale del catálogo de plugins, firmado (`GET /api/v1/manifest`): sólo plugins y campos
 tipados, sin órdenes ni texto libre. Revertir publica una revisión nueva con el contenido de otra anterior. El
 sensor recoge el perfil por el buzón mTLS (`GET /v1/profile`), sólo aplica uno firmado por la clave recibida en
-el alta, para su identidad, posterior al aplicado y válido contra su manifiesto, e informa aplicado o error
-(`POST /v1/profile/status`). La gestión muestra deseado, aplicado y error por separado.
+el alta, para su identidad, posterior al aplicado y válido contra su catálogo de plugins, e informa aplicado o error
+(`POST /v1/profile/status`). La gestión muestra deseado, aplicado y error por separado; aplicado y error van marcados
+`declared_by: sensor`, porque los afirma el guest.
 
 Supervisor de plugins (`sensor.py run --queue Q --tenant T --sensor S --sensor-dir DIR --collector https://…`): cada plugin del perfil
 aplicado (`http-basic`, `http-basic-tls`) corre en su propio proceso con límites de memoria y descriptores, y
 sólo envía líneas JSON (latido cada 0,5 s y registros) al agente, que es quien asigna identidad y encola. Un
 plugin colgado se marca `sin_respuesta` a los 2 s y uno caído se reinicia con espera creciente; el otro sigue
 sirviendo. La cuota por plugin (`max_events_per_s`) descarta registros, nunca servicio, y lo descartado se
-cuenta. `config_ref` nombra la revisión y el digest del perfil aplicado, y el latido lleva el estado de cada
+cuenta. Un plugin sólo puede enviar registros de interacción (`protocol.request`, `auth.result`…): latidos,
+acciones de gestión o recibos falsos se descartan, y una línea de más de 64 KiB lo reinicia. `config_ref` nombra la revisión y el digest del perfil aplicado, y el latido lleva el estado de cada
 plugin.
+
+Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
+conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte
+de su vNIC y la sonda que, desde una VM controlada, comprueba que sólo alcanza el buzón en IPv4 e IPv6. `containment.py observe` lee los contadores
+de la tabla en la pasarela y, con `--report URL`, los envía como monitor de red (`POST /api/v1/sensors/{id}/network`
+con la cuenta `monitor`); la vista lo enseña como fuente propia (`sin_fuente`, `primera_lectura`, `silencio`,
+`trafico`, `sin_trafico`) con los descartes entre las dos últimas lecturas. Listener,
+buzón y gestión aceptan como mucho 64 conexiones simultáneas; por encima se cierran sin crear hilo.
 
 Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
 los mismos bytes si el colector no responde.

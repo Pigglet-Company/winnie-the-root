@@ -35,6 +35,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509.oid import NameOID
 
 from agent import MAX_BATCH_BYTES, MAX_ITEMS
+from serving import Bounded
 from store import Store, new_signing_key
 
 __all__ = ["Pki", "Store", "new_signing_key", "serve", "CERT_DAYS", "MAX_REQUEST"]
@@ -288,13 +289,15 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.reply(400, {"error": "csr_invalid"}, close=True)
             return
-        self.store.replace_cert(ident["serial"], format(cert.serial_number, "x"), ident["tenant_id"],
-                                ident["sensor_id"], cert.not_valid_after_utc)
+        if not self.store.replace_cert(ident["serial"], format(cert.serial_number, "x"), ident["tenant_id"],
+                                       ident["sensor_id"], cert.not_valid_after_utc):
+            self.reply(403, {"error": "certificate_not_active"}, close=True)
+            return
         log.info("renovación de sensor %s/%s", ident["tenant_id"], ident["sensor_id"])
         self.reply(200, {"cert": cert.public_bytes(serialization.Encoding.PEM).decode()}, close=True)
 
 
-class Server(ThreadingHTTPServer):
+class Server(Bounded, ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, addr: tuple[str, int], handler: type, ctx: ssl.SSLContext):

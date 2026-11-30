@@ -6,6 +6,7 @@ import logging
 import socket
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -147,6 +148,33 @@ class ListenerTlsTest(unittest.TestCase):
         c.request("GET", "/")
         self.assertEqual(c.getresponse().status, 401)
         self.assertLess(time.monotonic() - t, 2)
+
+    def test_connections_beyond_the_cap_are_closed_and_a_freed_slot_serves_again(self):
+        srv = listener.serve("127.0.0.1", 0, Sink())
+        srv.max_connections = 2
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        port = srv.server_address[1]
+        held = [socket.create_connection(("127.0.0.1", port)) for _ in range(2)]   # ocupan hilo sin pedir
+        for s in held:
+            self.addCleanup(s.close)
+        extra = socket.create_connection(("127.0.0.1", port), timeout=2)
+        self.addCleanup(extra.close)
+        self.assertEqual(extra.recv(1), b"", "por encima del tope se cierra sin crear hilo")
+        held[0].close()
+        deadline = time.monotonic() + 3
+        while True:   # el hilo liberado tarda un instante en devolver su plaza
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                c.request("GET", "/")
+                self.assertEqual(c.getresponse().status, 401)
+                break
+            except (ConnectionError, http.client.HTTPException):
+                if time.monotonic() > deadline:
+                    raise
+            finally:
+                c.close()
 
 
 class ListenerToQueueTest(unittest.TestCase):

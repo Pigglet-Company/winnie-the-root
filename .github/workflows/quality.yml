@@ -35,6 +35,11 @@ jobs:
               sh -n "$script"
             fi
           done < <(find scripts modules tests -name '*.sh' -print0)
+      - name: Enable the unprivileged network bench for the sensor ACL
+        # tests/it_netns.py monta pasarela, sensor y destinos en espacios de red de usuario.
+        run: |
+          sudo apt-get install -y --no-install-recommends nftables
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Check fixture and public entry contracts
         run: python -m unittest discover -s tests -v
       - name: Check generated dashboard
