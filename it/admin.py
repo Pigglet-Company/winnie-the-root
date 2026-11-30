@@ -25,9 +25,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import case
+import evidence
 import profile
 import view
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from oidc import AuthError, Verifier
 from serving import Bounded
 from store import Store
@@ -45,6 +46,8 @@ ROLES = {
     "responder": {"fleet.read", "fleet.revoke"},
     "admin": {"fleet.read", "fleet.write"},
     "analyst": {"events.read", "sessions.read", "graph.read", "case.write"},
+    "raw_reader": {"raw.read"},   # permiso adicional del analista para abrir originales de un caso
+    "custodian": {"events.read", "sessions.read", "graph.read", "raw.read", "export.create", "raw.export"},
     "monitor": {"network.report"},   # cuenta de servicio de la pasarela: informa contadores y nada más
 }
 SERVICE_PERMS = {"network.report"}   # las únicas que no piden sesión multifactor: no son de una persona
@@ -63,17 +66,21 @@ class Handler(BaseHTTPRequestHandler):
     verifier: Verifier
     pin: str
     profile_key: Ed25519PrivateKey | None
+    custodian_key: Ed25519PrivateKey | None   # firma los paquetes evidence/1; distinta de la de recibos
+    receipt_key: Ed25519PublicKey | None      # pública de recibos del colector, para comprobarlos al sellar
     manifest: dict[str, Any]
 
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
 
     def reply(self, status: int, obj: Any, headers: dict[str, str] | None = None) -> None:
-        body = b"" if status == 204 else json.dumps(obj, default=str).encode()
+        headers = dict(headers or {})
+        body = obj if isinstance(obj, bytes) else b"" if status == 204 else json.dumps(obj, default=str).encode()
         self.send_response(status)
-        for k, v in (headers or {}).items():
+        for k, v in headers.items():
             self.send_header(k, v)
-        self.send_header("Content-Type", "application/json")
+        if "Content-Type" not in headers:
+            self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         if self.headers.get("Content-Length", "0") != "0" and not getattr(self, "body_read", False):
@@ -99,6 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         perms = set().union(*(ROLES.get(r, set()) for r in roles if isinstance(r, str)))
         amr = claims.get("amr") if isinstance(claims.get("amr"), list) else []
         return {"actor": claims["sub"], "tenant": tenant, "perms": perms,
+                "role": ",".join(sorted(r for r in roles if isinstance(r, str) and r in ROLES)),
                 "mfa": {"amr": amr, "auth_time": claims.get("auth_time")}}
 
     @staticmethod
@@ -147,6 +155,9 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", re.compile(r"/api/v1/cases"), "case.open"),
         ("GET", re.compile(r"/api/v1/cases/([^/]+)"), "case.get"),
         ("GET", re.compile(r"/api/v1/cases/([^/]+/events/[^/]+)"), "case.event"),
+        ("POST", re.compile(r"/api/v1/cases/([^/]+/events/[^/]+)/original"), "case.original"),
+        ("POST", re.compile(r"/api/v1/cases/([^/]+)/exports"), "case.export"),
+        ("GET", re.compile(r"/api/v1/cases/([^/]+/exports/[^/]+)"), "case.download"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+)/decisions"), "case.decide"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+)/annotations"), "case.annotate"),
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.get"),
@@ -184,10 +195,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             log.exception("fallo en %s", op)   # el detalle queda en el log del servidor, no en la respuesta
             status, obj, headers = 500, {"error": "internal"}, {}
-        if s is not None and op in WRITES:
+        if s is not None and op in AUDITED:
             outcome = "allowed" if status < 400 else "failed" if status >= 500 else "denied"
             self.store.record_admin_action(s["tenant"], s["actor"], op, target, s["mfa"],
-                                           outcome, obj.get("error"), *self.refs)
+                                           outcome, obj.get("error") if isinstance(obj, dict) else None,
+                                           *self.refs)
         self.reply(status, obj, headers)
 
     def do_GET(self) -> None:
@@ -299,6 +311,49 @@ class Handler(BaseHTTPRequestHandler):
         return 201, self.case_call(case.annotate, self.store, s["tenant"], case_id, s["actor"], b.get("source"),
                                    b.get("target"), b.get("justification"), b.get("alternative"), b.get("evidence"))
 
+    # -- custodia (diseño §10, pantallas «Sesión» y «Exportación») ------------------------------------
+    @staticmethod
+    def evidence_call(fn, *args):
+        try:
+            return fn(*args)
+        except case.CaseError as e:
+            raise Denied(CASE_ERRORS.get(str(e), 422), str(e)) from None
+        except evidence.EvidenceError as e:   # sin custodia anotada no hay lectura: 503, no 500
+            raise Denied(EVIDENCE_ERRORS.get(str(e), 422), str(e)) from None
+
+    def case_original(self, s, ref):
+        self.need(s, "raw.read")
+        case_id, _, event_id = ref.partition("/events/")
+        purpose = self.body().get("purpose")
+        return 200, self.evidence_call(evidence.read_original, self.store, s["tenant"], case_id, event_id,
+                                       s["actor"], s["role"], purpose)
+
+    def case_export(self, s, case_id):
+        self.need(s, "export.create", write=True)
+        self.need(s, "raw.export", write=True)
+        if self.custodian_key is None or self.receipt_key is None:
+            raise Denied(503, "custody_not_configured")
+        b = self.body()
+        try:
+            expires = datetime.fromisoformat(b["expires_at"].replace("Z", "+00:00"))
+        except (KeyError, AttributeError, ValueError):
+            raise Denied(422, "invalid_expiry") from None
+        out = self.evidence_call(evidence.export, self.store, s["tenant"], case_id, self.custodian_key,
+                                 self.receipt_key, s["actor"], s["role"], b.get("purpose"), b.get("recipient"),
+                                 expires)
+        self.refs = (None, f"manifest:{out['manifest_sha256']}")
+        return 201, {k: v for k, v in out.items() if k != "archive"}
+
+    def case_download(self, s, ref):
+        self.need(s, "raw.export", write=True)
+        case_id, _, export_id = ref.partition("/exports/")
+        purpose = (parse_qs(self.path.partition("?")[2]).get("purpose") or [None])[0]
+        out = self.evidence_call(evidence.deliver, self.store, s["tenant"], export_id, s["actor"], s["role"],
+                                 purpose, case_id)
+        self.refs = (None, f"manifest:{out['manifest_sha256']}")
+        return 200, out["archive"], {"Content-Type": "application/zip",
+                                     "Content-Disposition": f'attachment; filename="{export_id}.zip"'}
+
     # -- perfil declarativo (deseado / aplicado / error) ------------------------------------------
     def manifest_get(self, s, _):
         self.need(s, "fleet.read")
@@ -357,9 +412,12 @@ def _revision_of(etag: str) -> int:
     return int(tag) if tag.isdigit() else -1
 
 
-WRITES = {"sensor.revoke", "enrolment.create", "profile.write", "profile.revert", "case.open", "case.decide",
-          "case.annotate"}
+# Operaciones que dejan rastro en admin_actions, también cuando se deniegan: escrituras y lecturas
+# sensibles (abrir un original, exportar y descargar).
+AUDITED = {"sensor.revoke", "enrolment.create", "profile.write", "profile.revert", "case.open", "case.decide",
+          "case.annotate", "case.original", "case.export", "case.download"}
 CASE_ERRORS = {"not_found": 404, "exists": 409}   # el resto: 422
+EVIDENCE_ERRORS = {"audit_unavailable": 503, "expired": 410, "signing_failed": 503, "receipt_key_mismatch": 503}
 
 
 class Server(Bounded, ThreadingHTTPServer):
@@ -386,9 +444,11 @@ class Server(Bounded, ThreadingHTTPServer):
 
 
 def serve(host: str, port: int, store: Store, verifier: Verifier, pin: str, tls: ssl.SSLContext | None = None,
-          profile_key: Ed25519PrivateKey | None = None, manifest: dict[str, Any] | None = None) -> Server:
+          profile_key: Ed25519PrivateKey | None = None, manifest: dict[str, Any] | None = None,
+          custodian_key: Ed25519PrivateKey | None = None, receipt_key: Ed25519PublicKey | None = None) -> Server:
     handler = type("BoundAdminHandler", (Handler,), {"store": store, "verifier": verifier, "pin": pin,
-                                                     "profile_key": profile_key,
+                                                     "profile_key": profile_key, "custodian_key": custodian_key,
+                                                     "receipt_key": receipt_key,
                                                      "manifest": manifest or profile.load_manifest()})
     return Server((host, port), handler, tls)
 
@@ -403,6 +463,8 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9444)
     ap.add_argument("--profile-key", help="clave privada Ed25519 (PEM) con la que se firman los perfiles")
+    ap.add_argument("--custodian-key", help="clave privada Ed25519 (PEM) del custodio para evidence/1")
+    ap.add_argument("--receipt-pub", help="clave pública (PEM) de recibos del colector")
     ap.add_argument("--tls-cert")
     ap.add_argument("--tls-key")
     a = ap.parse_args()
@@ -418,15 +480,25 @@ def main() -> None:
     st.migrate()
     with open(a.jwks) as f:
         verifier = Verifier(json.load(f), issuer=a.issuer, audience=a.audience)
-    pkey = None
-    if a.profile_key:
-        from cryptography.hazmat.primitives import serialization
-        with open(a.profile_key, "rb") as f:
-            pkey = serialization.load_pem_private_key(f.read(), None)
-        if not isinstance(pkey, Ed25519PrivateKey):
-            ap.error("la clave de perfiles debe ser Ed25519")
+    from cryptography.hazmat.primitives import serialization
+
+    def private(path, what):
+        if not path:
+            return None
+        with open(path, "rb") as f:
+            k = serialization.load_pem_private_key(f.read(), None)
+        if not isinstance(k, Ed25519PrivateKey):
+            ap.error(f"la clave {what} debe ser Ed25519")
+        return k
+    pkey, ckey, rkey = private(a.profile_key, "de perfiles"), private(a.custodian_key, "del custodio"), None
+    if a.receipt_pub:
+        with open(a.receipt_pub, "rb") as f:
+            rkey = serialization.load_pem_public_key(f.read())
+        if not isinstance(rkey, Ed25519PublicKey):
+            ap.error("la clave de recibos debe ser Ed25519")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    serve(a.host, a.port, st, verifier, a.pin, tls, profile_key=pkey).serve_forever()
+    serve(a.host, a.port, st, verifier, a.pin, tls, profile_key=pkey, custodian_key=ckey,
+          receipt_key=rkey).serve_forever()
 
 
 if __name__ == "__main__":

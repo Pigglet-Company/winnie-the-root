@@ -55,6 +55,23 @@ Artefactos: ningún artefacto recogido
 Decisión 2026-11-25T10:01:07Z analista@T1: investigar — Autenticación denegada en A; B sin continuación; silencio con causa pendiente [#1,#2,#5,#7]
 ```
 
-Pendiente (H03b–d): abrir el original con permiso propio auditado (`raw.read`), exportación
-evidence/1 con firma del custodio y watermark, verificador offline (0/2/1) ejecutado por un tercero
-y caducidad con registro de borrados. Paso humano: navegación alerta → original en la revisión del PR.
+## H03b · original autorizado y evidence/1
+
+`tests/test_it_evidence.py` reproduce DEMO-1 y comprueba:
+
+- Original: sin `raw.read` 403; sin finalidad 422; con `raw_reader` 200 con los bytes exactos y el
+  recibo, que verifica; otro tenant 404. Si la cadena de custodia no admite la anotación, la lectura se
+  bloquea (503) y no sale ningún byte.
+- Exportación (custodio con MFA reciente; analista 403; MFA antigua 403): el ZIP contiene exactamente
+  los miembros del diseño §10 más `raw/<event_id>.json` por original, sin nombres repetidos;
+  `manifest.sig` verifica con la clave del custodio; cada miembro coincide en bytes y SHA-256 con el
+  manifiesto; watermark `{cut 10:01:02Z, last_received_at 10:01:01Z, originals 7}`; salvedades
+  temporal [E6] y de cobertura [E4,E5,E6,E7]; omisión «artefactos: ningún artefacto recogido».
+  Un recibo que no verifica con la clave de recibos declarada impide sellar.
+- Entrega: anota `export.deliver` con el hash del manifiesto y el destinatario; caducada 410; otro
+  tenant 404; sin finalidad 422. Las entregas posteriores no entran en el paquete (sin autofirma
+  circular): `custody.ndjson` sólo lleva la solicitud.
+
+Pendiente (H03c–d): verificador offline (0/2/1) ejecutado por un tercero con resultados negativos y
+caducidad con registro de borrados. Paso humano: navegación alerta → original y descarga del paquete
+en la revisión del PR.

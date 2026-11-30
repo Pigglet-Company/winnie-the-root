@@ -73,22 +73,30 @@ def _case(c: Any, tenant: str, case_id: str) -> tuple[str, datetime, str]:
 def _received_by_cut(c: Any, tenant: str, sensor: str, cut: datetime) -> list[dict[str, Any]]:
     """Originales del caso. Los del colector se eligen por su adquisición, que escribe él, y nunca por
     el contenido del original: así ningún sensor puede colarse en el caso de otro."""
-    rows = c.execute("""SELECT envelope, raw, received_at, receipt_id, receipt FROM originals
+    rows = c.execute("""SELECT envelope, raw, received_at, receipt_id, receipt, acquisition FROM originals
                         WHERE tenant_id=%s AND received_at <= %s AND (
                           (sensor_id=%s AND kind <> %s) OR
                           (kind = %s AND acquisition->>'origin' = 'watchdog' AND acquisition->>'about' = %s))""",
                      (tenant, cut, sensor, VISIBILITY, VISIBILITY, sensor)).fetchall()
     out = []
-    for env, raw, received, receipt_id, receipt in rows:
+    for env, raw, received, receipt_id, receipt, acquisition in rows:
         try:
             data = json.loads(bytes(raw))
         except ValueError:   # el original se conserva tal cual; la vista sólo pierde su resumen
             data = {}
         out.append({"env": env, "data": data if isinstance(data, dict) else {}, "received": received,
-                    "receipt_id": str(receipt_id), "receipt": receipt})
+                    "receipt_id": str(receipt_id), "receipt": receipt, "raw": bytes(raw),
+                    "acquisition": acquisition})
     out.sort(key=lambda r: (r["received"], r["env"]["kind"] == VISIBILITY,
                             r["env"]["sensor_id"], r["env"]["boot_id"], r["env"]["sequence"]))
     return out
+
+
+def originals(c: Any, tenant: str, case_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """El caso y sus originales al corte, con bytes, adquisición y recibo, dentro de la conexión `c`."""
+    sensor, cut, revision = _case(c, tenant, case_id)
+    return ({"case_id": case_id, "sensor_id": sensor, "cut": cut, "rules_revision": revision},
+            _received_by_cut(c, tenant, sensor, cut))
 
 
 def _event(r: dict[str, Any]) -> dict[str, Any]:
