@@ -6,7 +6,7 @@ Registro de la unidad U00 ([design.md §4](../../docs/design.md)). Solo diagnós
 |---|---|
 | Hito activo | U00 |
 | SHA | `7d11de59dd6f116de490a0c8de8adcbab51b72d7` (`main`, árbol limpio) |
-| Entregado | Matriz por módulo (abajo), [matriz de los 22 requisitos](requirements.md) (sin escritura en GitHub Issues, se guarda aquí) y selección de la siguiente PR |
+| Entregado | Matriz por módulo (abajo), matriz de los 22 requisitos en la issue [#18](https://github.com/Pigglet-Company/winnie-the-root/issues/18) y selección de la siguiente PR |
 | Pruebas y resultados | Ver «Comprobaciones ejecutadas» |
 | Bloqueos | Sin acceso al daemon Docker en el puesto de diagnóstico; lo que exige contenedores se toma de CI en `main` |
 | Siguiente acción verificable | W05, corte 1: el generador de muestras con `--as-of` produce bytes idénticos en dos ejecuciones (hoy falla porque usa `now()`) |
