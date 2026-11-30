@@ -33,6 +33,7 @@ def demo1(test):
     sc = Clock(T0)
     q = str(Path(tempfile.mkdtemp()) / "q.db")
     b1 = agent_mod.Agent(q, tenant_id="T1", sensor_id="S1", now=sc)
+    b1.health = lambda: {"http": {"state": "running", "restarts": 0}}
     E = {}
 
     def at(sensor_s, collector_s=None):
@@ -126,6 +127,12 @@ class WatchdogTest(unittest.TestCase):
         self.push()
         self.assertEqual(len(self.own()), 2, "sólo la primera recepción tras el aviso")
 
+    def test_a_sensor_cannot_speak_as_the_collector(self):
+        forged = self.a.emit("collector.visibility", {"event": "heartbeat_overdue", "sensor_id": "S2"}, None)
+        (r,) = self.st.ingest(ID, self.a.batch())
+        self.assertEqual((r["event_id"], r["result"], r["reason"]), (forged, "rejected", "reserved_kind"))
+        self.assertEqual(self.own(), [])
+
 
 @unittest.skipIf(store is None or fresh_db() is None, "sin PostgreSQL o dependencias del colector")
 class CaseTest(unittest.TestCase):
@@ -139,7 +146,7 @@ class CaseTest(unittest.TestCase):
         self.n = {v: k for k, v in self.E.items()}   # event_id → E1…E7, para leer las aserciones
         # Un registro posterior al corte no entra en el caso.
         self.cc.t = CUT + timedelta(seconds=5)
-        self.b2.heartbeat()
+        self.post_cut = self.b2.heartbeat()
         self.b2.settle(self.st.ingest(ID, self.b2.batch()))
         self.case = case.open_case(self.st, "T1", "DEMO-1", "S1", CUT, "analista@T1")
 
@@ -167,8 +174,14 @@ class CaseTest(unittest.TestCase):
         self.assertEqual(a["alerts"], [{"rule": "it.credential_presented", "evidence": [self.E["E1"], self.E["E2"]]}])
         self.assertEqual(b["alerts"], [])
 
+    def test_the_heartbeat_reports_plugin_health_and_its_own_queue(self):
+        e4 = next(e for e in case.reconstruct(self.st, "T1", "DEMO-1")["events"] if e["event_id"] == self.E["E4"])
+        # E3 aún está en la cola del agente cuando sale el latido: el agente lo declara así.
+        self.assertEqual((e4["summary"]["plugins"], e4["summary"]["queued"]),
+                         ({"http": {"state": "running", "restarts": 0}}, 1))
+
     def test_the_gap_shows_doubt_from_the_last_heartbeat_and_the_alert_from_the_deadline(self):
-        (gap,) = case.reconstruct(self.st, "T1", "DEMO-1")["gaps"]
+        (gap,) = case.reconstruct(self.st, "T1", "DEMO-1")["huecos"]
         self.assertEqual(gap, {"sensor_id": "S1", "last_received_at": "2026-11-25T10:00:06Z",
                                "overdue_at": "2026-11-25T10:00:36Z", "resumed_at": "2026-11-25T10:01:01Z",
                                "evidence": [self.E[k] for k in ("E4", "E5", "E6", "E7")]})
@@ -187,17 +200,46 @@ class CaseTest(unittest.TestCase):
         got = sorted((e["type"], e["source"], e["target"], e["semantics"], e["rule"], tuple(self.names(e["evidence"])))
                      for e in edges)
         self.assertEqual(got, sorted([
-            ("CONNECTED_TO", "session:A", "service:decoy0/192.0.2.20:8080", "observed", "sensor", ("E1",)),
-            ("CONNECTED_TO", "session:B", "service:decoy0/192.0.2.20:8080", "observed", "sensor", ("E3",)),
+            ("CONNECTED_TO", f"connection:{self.E['E1']}", "asset:decoy0/192.0.2.20:8080", "observed", "sensor",
+             ("E1",)),
+            ("CONNECTED_TO", f"connection:{self.E['E3']}", "asset:decoy0/192.0.2.20:8080", "observed", "sensor",
+             ("E3",)),
             ("PART_OF_SESSION", f"action:{self.E['E2']}", "session:A", "observed", "sensor", ("E2",)),
             ("SHARES_SOURCE", "session:A", "session:B", "derived", "ip-eq/1", ("E1", "E3")),
             ("NO_FURTHER_OBSERVATION", "session:B", "cut:2026-11-25T10:01:02Z", "derived", "snapshot/1",
              ("E3", "E4", "E5", "E7")),
-            ("VISIBILITY_GAP", "sensor:S1", f"gap:{self.E['E5']}", "derived", "timeout/1", ("E4", "E5", "E6", "E7")),
-            ("VISIBILITY_GAP", f"gap:{self.E['E5']}", f"recovery:{self.E['E7']}", "derived", "timeout/1",
+            ("VISIBILITY_GAP", "sensor:S1", f"interval:{self.E['E5']}", "derived", "timeout/1",
+             ("E4", "E5", "E6", "E7")),
+            ("VISIBILITY_GAP", f"interval:{self.E['E5']}", f"resumption:{self.E['E7']}", "derived", "timeout/1",
              ("E4", "E5", "E6", "E7")),
         ]))
         self.assertTrue(all(e["computed_at"] and e["evidence"] for e in edges))
+
+    def test_the_graph_has_keyed_nodes_and_pages_by_node_budget(self):
+        full = case.reconstruct(self.st, "T1", "DEMO-1")
+        self.assertEqual(full["rules_revision"], case.RULES_REVISION)
+        keys = {(n["tenant"], n["type"], n["id"]) for n in full["nodes"]}
+        self.assertTrue({("T1", "case", "DEMO-1"), ("T1", "sensor", "S1"), ("T1", "session", "A"),
+                         ("T1", "connection", self.E["E1"]), ("T1", "asset", "decoy0/192.0.2.20:8080")} <= keys)
+        self.assertIsNone(full["next_cursor"])
+        seen, cursor, pages = [], 0, 0
+        while cursor is not None:
+            page = case.reconstruct(self.st, "T1", "DEMO-1", budget=3, cursor=cursor)
+            self.assertLessEqual(len(page["nodes"]), 3)
+            self.assertTrue(page["edges"], "cada página avanza")
+            seen += page["edges"]
+            cursor, pages = page["next_cursor"], pages + 1
+        self.assertEqual(seen, full["edges"])
+        self.assertGreater(pages, 1)
+        self.assertNotIn("edges", case.reconstruct(self.st, "T1", "DEMO-1", graph=False))
+
+    def test_each_id_opens_its_detail_with_the_signed_receipt(self):
+        d = case.event(self.st, "T1", "DEMO-1", self.E["E2"])
+        self.assertEqual((d["kind"], d["session_id"], d["parent_event_id"]), ("auth.result", "A", self.E["E1"]))
+        self.assertTrue(store.verify_receipt(self.st.public_key(), d["receipt"]))
+        self.assertEqual(d["original"], {"available": False, "requires": "raw.read"})
+        with self.assertRaises(case.CaseError):
+            case.event(self.st, "T1", "DEMO-1", self.post_cut)   # recibido tras el corte: fuera del caso
 
     def test_the_shared_source_hypothesis_is_an_annotation_hidden_by_default(self):
         case.annotate(self.st, "T1", "DEMO-1", "analista@T1", "session:A", "session:B",
@@ -216,6 +258,8 @@ class CaseTest(unittest.TestCase):
                         "Autenticación denegada en A; B sin continuación; silencio con causa pendiente",
                         [self.E["E2"], self.E["E5"]])
         self.assertEqual((d["decision"], d["actor"]), ("investigar", "analista@T1"))
+        self.assertEqual(case.reconstruct(self.st, "T1", "DEMO-1")["artifacts"], {"collected": [],
+                                                                                 "state": "ningún artefacto recogido"})
         self.assertEqual(case.reconstruct(self.st, "T1", "DEMO-1")["decisions"][-1]["evidence"],
                          [self.E["E2"], self.E["E5"]])
         for bad in (("cerrar", "x", [self.E["E2"]]), ("investigar", "", [self.E["E2"]]),
@@ -274,6 +318,13 @@ class CaseApiTest(unittest.TestCase):
                               {"decision": "investigar", "justification": "Autenticación denegada en A",
                                "evidence": [self.E["E1"], self.E["E2"]]})
         self.assertEqual((status, d["actor"]), (201, "ana"))
+        status, detail = self.call("GET", f"/api/v1/cases/DEMO-1/events/{self.E['E2']}")
+        self.assertEqual((status, detail["event_id"], json.loads(detail["receipt"]["body"])["receipt_id"]),
+                         (200, self.E["E2"], detail["receipt_id"]))
+        self.assertEqual(self.call("GET", "/api/v1/cases/DEMO-1/events/nada")[0], 404)
+        status, page = self.call("GET", "/api/v1/cases/DEMO-1?budget=3&cursor=0")
+        self.assertEqual((status, len(page["nodes"]) <= 3, page["next_cursor"] is not None), (200, True, True))
+        self.assertEqual(self.call("GET", "/api/v1/cases/DEMO-1?budget=x")[0], 422)
         trail = [(a["operation"], a["outcome"]) for a in self.st.admin_actions("T1")]
         self.assertEqual(trail, [("case.open", "denied"), ("case.open", "allowed"), ("case.open", "denied"),
                                  ("case.decide", "denied"), ("case.decide", "allowed")])

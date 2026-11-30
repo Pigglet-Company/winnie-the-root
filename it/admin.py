@@ -20,6 +20,7 @@ import re
 import ssl
 import time
 from datetime import datetime
+from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -145,6 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", re.compile(r"/api/v1/manifest"), "manifest.get"),
         ("POST", re.compile(r"/api/v1/cases"), "case.open"),
         ("GET", re.compile(r"/api/v1/cases/([^/]+)"), "case.get"),
+        ("GET", re.compile(r"/api/v1/cases/([^/]+/events/[^/]+)"), "case.event"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+)/decisions"), "case.decide"),
         ("POST", re.compile(r"/api/v1/cases/([^/]+)/annotations"), "case.annotate"),
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.get"),
@@ -244,7 +246,6 @@ class Handler(BaseHTTPRequestHandler):
         self.store.record_network(s["tenant"], sensor_id, s["actor"], seen)
         return 204, None
 
-    # -- perfil declarativo (deseado / aplicado / error) ------------------------------------------
     # -- caso (diseño §10, pantalla «Sesión» y «Grafo») ----------------------------------------------
     @staticmethod
     def case_call(fn, *args):
@@ -264,11 +265,27 @@ class Handler(BaseHTTPRequestHandler):
                                    cut, s["actor"])
 
     def case_get(self, s, case_id):
+        """Pantalla «Sesión» con sessions.read; el grafo, además, con graph.read y events.read."""
         self.need(s, "sessions.read")
-        inferred = "inferred=1" in self.path.partition("?")[2].split("&")
-        if inferred:
+        q = parse_qs(self.path.partition("?")[2])
+        inferred = q.get("inferred") == ["1"]
+        graph = {"graph.read", "events.read"} <= s["perms"]
+        if inferred or "budget" in q or "cursor" in q:
             self.need(s, "graph.read")
-        return 200, self.case_call(case.reconstruct, self.store, s["tenant"], case_id, inferred)
+            self.need(s, "events.read")
+        try:
+            budget = int(q["budget"][0]) if "budget" in q else None
+            cursor = int(q["cursor"][0]) if "cursor" in q else 0
+        except ValueError:
+            raise Denied(422, "invalid_page") from None
+        return 200, self.case_call(case.reconstruct, self.store, s["tenant"], case_id, inferred, graph, budget,
+                                   cursor)
+
+    def case_event(self, s, ref):
+        """Cada ID del caso abre su detalle con el recibo; el original, con raw.read (H03b)."""
+        self.need(s, "events.read")
+        case_id, _, event_id = ref.partition("/events/")
+        return 200, self.case_call(case.event, self.store, s["tenant"], case_id, event_id)
 
     def case_decide(self, s, case_id):
         self.need(s, "case.write", write=True)
@@ -282,6 +299,7 @@ class Handler(BaseHTTPRequestHandler):
         return 201, self.case_call(case.annotate, self.store, s["tenant"], case_id, s["actor"], b.get("source"),
                                    b.get("target"), b.get("justification"), b.get("alternative"), b.get("evidence"))
 
+    # -- perfil declarativo (deseado / aplicado / error) ------------------------------------------
     def manifest_get(self, s, _):
         self.need(s, "fleet.read")
         if self.profile_key is None:

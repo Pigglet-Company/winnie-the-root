@@ -76,8 +76,11 @@ por sensor y **corte del caso**; su reconstrucción da línea temporal (hora obs
 corregida con incertidumbre si el reloj lo declara, recibo), sesiones con su estado al corte, huecos y
 aristas con semántica (`observed`, `derived`, `inferred`), regla y evidencias. Las inferencias del
 analista quedan ocultas salvo que se pidan y van «sin calibrar». Gestión: `POST /api/v1/cases`,
-`GET /api/v1/cases/{id}[?inferred=1]`, `POST …/decisions` y `POST …/annotations` (analista:
-`sessions.read`, `graph.read`, `case.write`; escrituras con MFA reciente y auditadas).
+`GET /api/v1/cases/{id}[?inferred=1&budget=N&cursor=C]`, `GET …/events/{event_id}` (detalle con
+recibo firmado), `POST …/decisions` y `POST …/annotations` (analista: `events.read`, `sessions.read`,
+`graph.read`, `case.write`; nodos y aristas sólo con `graph.read` y `events.read`; escrituras con MFA
+reciente y auditadas). El caso guarda la revisión de reglas con que se abrió. El cierre de conexión
+dice quién cerró (`client`, `listener`, `unknown`) y los bytes en cada sentido.
 
 ```bash
 python3 it/case.py --dsn "$DSN" --tenant T1 --case DEMO-1 [--inferred]

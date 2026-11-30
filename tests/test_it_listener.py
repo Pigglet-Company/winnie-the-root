@@ -115,6 +115,18 @@ class ListenerTest(unittest.TestCase):
         ends = [r for r in self.sink.records if r["kind"] == "network.connection.end"]
         self.assertEqual([(e["session_id"], e["parent_event_id"], e["data"]["reason"]) for e in ends],
                          [(sa["session_id"], sa["id"], "client_close")], "B sigue abierta: sin cierre observado")
+        end = ends[0]["data"]
+        self.assertEqual(end["closed_by"], "client")
+        self.assertGreater(end["bytes_in"], 40, "la petición leída cuenta, aunque no se conserve")
+        self.assertGreater(end["bytes_out"], 40)
+
+    def test_a_refusal_is_a_close_by_the_listener(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
+            s.sendall(b"GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")
+            s.recv(256)
+        self.assertTrue(wait(lambda: any(r["kind"] == "network.connection.end" for r in self.sink.records)))
+        (end,) = [r["data"] for r in self.sink.records if r["kind"] == "network.connection.end"]
+        self.assertEqual((end["reason"], end["closed_by"]), ("refused", "listener"))
 
     def test_oversized_body_is_refused_before_reading_it(self):
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:

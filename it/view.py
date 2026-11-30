@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from agent import rfc3339
@@ -25,8 +25,10 @@ from store import OVERDUE_S, Store
 RULE = "it.credential_presented"   # regla del piloto: una presentación de credencial abre alerta; un sondeo no
 
 
-def _parse(ts: str) -> datetime:
+def parse_ts(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
 NETWORK_SILENCE_S = 3 * 60   # tres lecturas perdidas del monitor de red, que lee cada minuto
 
 
@@ -71,10 +73,10 @@ def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[st
         for s in names:
             beats = c.execute("""SELECT received_at, raw FROM originals WHERE tenant_id=%s AND sensor_id=%s
                                  AND kind='sensor.heartbeat' ORDER BY received_at""", (tenant, s)).fetchall()
-            seen = [r[0] for r in c.execute("""SELECT received_at FROM originals WHERE tenant_id=%s AND sensor_id=%s
-                                                ORDER BY received_at""", (tenant, s))]
             # Hueco: de la última recepción de latido a la reanudación, la primera recepción tras el plazo.
-            huecos = [(a[0], next(t for t in seen if (t - a[0]).total_seconds() > limit))
+            huecos = [(a[0], c.execute("""SELECT min(received_at) FROM originals WHERE tenant_id=%s AND sensor_id=%s
+                                          AND received_at > %s""",
+                                       (tenant, s, a[0] + timedelta(seconds=limit))).fetchone()[0])
                       for a, b in zip(beats, beats[1:]) if (b[0] - a[0]).total_seconds() > limit]
             if not beats:
                 col = {"state": "nunca_visto", "since": None, "huecos": []}
@@ -134,7 +136,7 @@ def events(st: Store, tenant: str, sensor: str, limit: int = 100) -> list[dict[s
         out.append({"event_id": env["event_id"], "kind": env["kind"], "session_id": env.get("session_id"),
                     "parent_event_id": env.get("parent_event_id"), "boot_id": env["boot_id"],
                     "sequence": env["sequence"], "observed_at": obs, "received_at": rfc3339(received),
-                    "apparent_skew_s": round((_parse(obs) - received).total_seconds()) if obs else None,
+                    "apparent_skew_s": round((parse_ts(obs) - received).total_seconds()) if obs else None,
                     "clock": env.get("clock"), "receipt_id": str(receipt), "_received": received})
     for e in out:   # «recepción tardía»: llegó tras otro de secuencia mayor del mismo arranque
         e["late"] = any(o["boot_id"] == e["boot_id"] and o["sequence"] > e["sequence"]

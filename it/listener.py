@@ -37,6 +37,11 @@ Emit = Callable[..., Optional[str]]   # emit(kind, data, session_id, parent_even
 log = logging.getLogger("winnie.it.listener")
 
 
+# Quién cerró la conexión, según la causa observada; un error de red no lo deja saber.
+CLOSED_BY = {"client_close": "client", "idle_timeout": "listener", "refused": "listener",
+             "connection_error": "unknown"}
+
+
 class _Refused(Exception):
     def __init__(self, status: int, outcome: str):
         self.status, self.outcome = status, outcome
@@ -54,7 +59,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.start = self.emit("network.connection.start", {
             "src": _endpoint(self.client_address), "dst": _endpoint(self.request.getsockname()),
             "interface": self.server.interface, "transport": "tls" if tls else "tcp"}, session)
-        self.end_reason = "client_close"
+        self.end_reason, self.bytes_in, self.bytes_out = "client_close", 0, 0
         try:
             while self.one_request(session):
                 pass
@@ -62,12 +67,15 @@ class Handler(socketserver.StreamRequestHandler):
             self.end_reason = "idle_timeout"
         except (ConnectionError, ssl.SSLError):
             self.end_reason = "connection_error"
-        self.emit("network.connection.end", {"reason": self.end_reason}, session, self.start)
+        self.emit("network.connection.end", {"reason": self.end_reason, "closed_by": CLOSED_BY[self.end_reason],
+                                             "bytes_in": self.bytes_in, "bytes_out": self.bytes_out},
+                  session, self.start)
 
     def read_head(self) -> Optional[tuple[str, dict[str, str]]]:
         budget, lines = MAX_HEADER, []
         while True:
             line = self.rfile.readline(budget + 1)
+            self.bytes_in += len(line)
             if not line:
                 if lines:
                     raise _Refused(400, "malformed")
@@ -104,7 +112,7 @@ class Handler(socketserver.StreamRequestHandler):
                 raise _Refused(400, "malformed")
             if int(length) > MAX_BODY:
                 raise _Refused(413, "too_large")
-            self.rfile.read(int(length))   # descartado: el perfil mínimo no conserva cuerpos
+            self.bytes_in += len(self.rfile.read(int(length)))   # descartado: el perfil mínimo no conserva cuerpos
         except _Refused as r:
             self.emit("protocol.request", {"class": "unknown", "credential": "unknown", "outcome": r.outcome,
                                            "status": r.status, "profile": PROFILE}, session, self.start)
@@ -129,7 +137,9 @@ class Handler(socketserver.StreamRequestHandler):
             head.append('WWW-Authenticate: Basic realm="intranet", charset="UTF-8"')
         if close:
             head.append("Connection: close")
-        self.wfile.write(("\r\n".join(head) + "\r\n\r\n").encode() + body)
+        out = ("\r\n".join(head) + "\r\n\r\n").encode() + body
+        self.wfile.write(out)
+        self.bytes_out += len(out)
         self.wfile.flush()
 
 

@@ -14,7 +14,6 @@ import hashlib
 import json
 import logging
 import secrets
-import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -31,6 +30,7 @@ from agent import HEARTBEAT_S, MAX_ITEM, rfc3339
 log = logging.getLogger("winnie.it.store")
 POLICY = {"sensitivity": "restricted", "purpose": "incident-triage", "policy": "IT-7d-v1"}
 OVERDUE_S = 3 * HEARTBEAT_S   # el aviso de visibilidad salta a tres periodos de latido sin recepción
+COLLECTOR_KINDS = frozenset({"collector.visibility", "collector.receipt"})
 COLLECTOR_CLOCK = {"state": "reference", "offset_ms": 0, "uncertainty_ms": None, "source": "collector"}
 COLLECTOR_PRODUCER = {"producer": "winnie-it-collector", "version": contract.SCHEMA_VERSION, "build": None,
                       "config_ref": None}
@@ -75,15 +75,16 @@ CREATE TABLE IF NOT EXISTS network_observations (
   id bigserial PRIMARY KEY, tenant_id text NOT NULL, sensor_id text NOT NULL, reported_by text NOT NULL,
   received_at timestamptz NOT NULL, from_sensor bigint NOT NULL, to_sensor bigint NOT NULL, dropped jsonb NOT NULL
 );
-CREATE TABLE IF NOT EXISTS visibility_alerts (
-  tenant_id text NOT NULL, sensor_id text NOT NULL, last_event_id text NOT NULL, alert_event_id text NOT NULL,
+CREATE TABLE IF NOT EXISTS visibility_notices (
+  tenant_id text NOT NULL, sensor_id text NOT NULL, last_event_id text NOT NULL, notice_event_id text NOT NULL,
   resumed_event_id text, PRIMARY KEY (tenant_id, sensor_id, last_event_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS visibility_alerts_open ON visibility_alerts (tenant_id, sensor_id)
+CREATE UNIQUE INDEX IF NOT EXISTS visibility_notices_open ON visibility_notices (tenant_id, sensor_id)
   WHERE resumed_event_id IS NULL;
 CREATE TABLE IF NOT EXISTS cases (
   tenant_id text NOT NULL, case_id text NOT NULL, sensor_id text NOT NULL, cut timestamptz NOT NULL,
-  opened_by text NOT NULL, opened_at timestamptz NOT NULL, PRIMARY KEY (tenant_id, case_id)
+  opened_by text NOT NULL, opened_at timestamptz NOT NULL, rules_revision text NOT NULL,
+  PRIMARY KEY (tenant_id, case_id)
 );
 CREATE TABLE IF NOT EXISTS case_notes (
   id bigserial PRIMARY KEY, tenant_id text NOT NULL, case_id text NOT NULL, kind text NOT NULL,
@@ -118,7 +119,7 @@ class Store:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self.dsn, self.collector_id, self.key, self.now = dsn, collector_id, signing_key, now
         # El colector también es productor (vigilancia de visibilidad): su arranque y su secuencia.
-        self.boot_id, self.sequence, self.lock = str(uuid.uuid4()), 0, threading.Lock()
+        self.boot_id = str(uuid.uuid4())
 
     def connect(self) -> psycopg.Connection:
         # autocommit: cada c.transaction() es un BEGIN…COMMIT real; el resultado sale tras el commit.
@@ -188,19 +189,26 @@ class Store:
         return receipt_id
 
     # -- vigilancia de visibilidad (productor C1) ----------------------------------------------
-    def _own(self, c: psycopg.Connection, tenant_id: str, data: dict[str, Any], parent: str | None,
+    @staticmethod
+    def _lock(c: psycopg.Connection, *key: str) -> None:
+        """Cerrojo de la transacción en curso: serializa a quien comparte la clave, en todos los procesos."""
+        c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("\x1f".join(key),))
+
+    def _own(self, c: psycopg.Connection, tenant_id: str, about: str, data: dict[str, Any], parent: str | None,
              at: datetime, event_id: str) -> None:
-        """Original del propio colector: su reloj es la referencia, así que observación = recepción."""
+        """Original del propio colector sobre la fuente `about`: su reloj es la referencia, así que
+        observación = recepción. La secuencia sale de lo ya guardado: una transacción revertida no
+        deja una falta que se leería como pérdida."""
         raw = contract.original("collector.visibility", data)
-        with self.lock:
-            self.sequence += 1
-            seq = self.sequence
+        self._lock(c, "collector", self.collector_id, self.boot_id)
+        seq = c.execute("SELECT coalesce(max(sequence), 0) + 1 FROM originals WHERE sensor_id=%s AND boot_id=%s",
+                        (self.collector_id, self.boot_id)).fetchone()[0]
         envelope = {"schema_version": contract.SCHEMA_VERSION, "event_id": event_id, "tenant_id": tenant_id,
                     "sensor_id": self.collector_id, "boot_id": self.boot_id, "sequence": seq, "session_id": None,
                     "parent_event_id": parent, "kind": "collector.visibility", "observed_at": rfc3339(at),
                     "clock": dict(COLLECTOR_CLOCK), "provenance": dict(COLLECTOR_PRODUCER),
                     "raw_sha256": hashlib.sha256(raw).hexdigest()}
-        self._keep(c, envelope, raw, {"collector": self.collector_id, "origin": "watchdog"}, at)
+        self._keep(c, envelope, raw, {"collector": self.collector_id, "origin": "watchdog", "about": about}, at)
 
     def watch(self, limit: float = OVERDUE_S) -> list[str]:
         """Registra, una vez por silencio, el vencimiento del latido de cada sensor (E5).
@@ -210,16 +218,25 @@ class Store:
             last = c.execute("""SELECT DISTINCT ON (tenant_id, sensor_id) tenant_id, sensor_id, event_id, received_at
                                 FROM originals WHERE kind='sensor.heartbeat'
                                 ORDER BY tenant_id, sensor_id, received_at DESC, sequence DESC""").fetchall()
-            for tenant, sensor, last_id, received in last:
-                if (now - received).total_seconds() < limit:   # vence al cumplirse el plazo (E4 10:00:06 → E5 10:00:36)
+            for tenant, sensor, _, seen in last:
+                if (now - seen).total_seconds() < limit:
                     continue
                 eid = str(uuid.uuid4())
                 with c.transaction():
-                    opened = c.execute("""INSERT INTO visibility_alerts (tenant_id, sensor_id, last_event_id,
-                                          alert_event_id) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                    # Con el cerrojo de la fuente se relee su último latido: uno recibido mientras tanto
+                    # no puede quedar detrás de un aviso que ya no toca.
+                    self._lock(c, "visibility", tenant, sensor)
+                    last_id, received = c.execute(
+                        """SELECT event_id, received_at FROM originals WHERE tenant_id=%s AND sensor_id=%s
+                           AND kind='sensor.heartbeat' ORDER BY received_at DESC, sequence DESC LIMIT 1""",
+                        (tenant, sensor)).fetchone()
+                    if (now - received).total_seconds() < limit:   # vence al cumplirse el plazo (E4 10:00:06 → E5 10:00:36)
+                        continue
+                    opened = c.execute("""INSERT INTO visibility_notices (tenant_id, sensor_id, last_event_id,
+                                          notice_event_id) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                                        (tenant, sensor, last_id, eid)).rowcount
                     if opened:
-                        self._own(c, tenant, {"event": "heartbeat_overdue", "sensor_id": sensor,
+                        self._own(c, tenant, sensor, {"event": "heartbeat_overdue", "sensor_id": sensor,
                                               "last_event_id": last_id, "last_received_at": rfc3339(received),
                                               "deadline_s": int(limit)}, None, now, eid)
                         out.append(eid)
@@ -228,11 +245,12 @@ class Store:
     def _resumed(self, c: psycopg.Connection, tenant_id: str, sensor_id: str, event_id: str,
                  received: datetime) -> None:
         """Primera recepción de un sensor con aviso abierto (E7): cierra el aviso y cita lo recibido."""
-        row = c.execute("""UPDATE visibility_alerts SET resumed_event_id=%s WHERE tenant_id=%s AND sensor_id=%s
-                           AND resumed_event_id IS NULL RETURNING alert_event_id""",
+        self._lock(c, "visibility", tenant_id, sensor_id)
+        row = c.execute("""UPDATE visibility_notices SET resumed_event_id=%s WHERE tenant_id=%s AND sensor_id=%s
+                           AND resumed_event_id IS NULL RETURNING notice_event_id""",
                         (event_id, tenant_id, sensor_id)).fetchone()
         if row:
-            self._own(c, tenant_id, {"event": "reception_resumed", "sensor_id": sensor_id, "event_id": event_id,
+            self._own(c, tenant_id, sensor_id, {"event": "reception_resumed", "sensor_id": sensor_id, "event_id": event_id,
                                      "after_event_id": row[0]}, row[0], received, str(uuid.uuid4()))
 
     def _check(self, ident: dict[str, str], item: Any) -> tuple[str | None, bytes]:
@@ -242,6 +260,8 @@ class Store:
             return "identity_mismatch", b""
         if contract.writer_problems(item):
             return "contract", b""
+        if item.get("kind") in COLLECTOR_KINDS:   # sólo los produce el colector: un sensor no habla por él
+            return "reserved_kind", b""
         try:
             raw = base64.b64decode(item.get("raw", ""), validate=True)
         except (binascii.Error, TypeError):
