@@ -85,6 +85,25 @@ por digest (`imagen:versión@sha256:…`): la misma revisión arranca los mismos
 `tests/test_release.py` falla si alguna referencia pierde su digest. Para actualizar una imagen,
 cambia versión y digest juntos y anota el motivo en el commit.
 
+## Aceptación por un segundo operador
+
+Para que otra persona reproduzca el TFM en su máquina, sin ayuda del autor:
+
+1. Usa una máquina o VM **desechable**: el guion cambia iptables con `sudo` y al final borra los datos
+   de Winnie (`down.sh full --purge`). Necesita Docker con Compose, `ssh`, `curl`, `python3`, `ss`
+   y `sudo`.
+2. Clona la revisión de la release y apunta su SHA: `git rev-parse HEAD`.
+3. Ejecuta, con tu nombre:
+   ```bash
+   WINNIE_DISPOSABLE_HOST=1 WINNIE_OPERATOR="Nombre Apellido" ./tests/tfm_acceptance.sh --record registro.md
+   ```
+   Tarda unos 10 minutos. Arranca `full` con contención y, por cada servicio (SSH, Telnet, FTP, MySQL,
+   Redis, HTTP), deja una interacción ficticia con una marca única de la ejecución. Sigue una sesión
+   desde la línea del log hasta el export. Para el pipeline y luego un señuelo para ver silencio,
+   hueco y reanudación. Después para, rearranca y limpia.
+4. Rellena [el acta](../acceptance/W06/acta-segundo-operador.md) con el registro adjunto y fírmala.
+   Si algún paso sale `FALLO`, el acta lo dice tal cual: el cierre del TFM queda abierto.
+
 ## Permisos efectivos y retención local
 
 | Qué | Quién lo lee / escribe | Retención local |

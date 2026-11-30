@@ -89,7 +89,7 @@ interact() {
   SSH_ASKPASS="$T/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 setsid -w ssh -p 2222 \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 \
     -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 \
-    "$RUN-ssh@127.0.0.1" true </dev/null || true
+    -v "$RUN-ssh@127.0.0.1" true </dev/null 2>&1 | grep -E 'Authentications that|Next authentication|password|askpass|Permission' | head -8 || true
   python3 - "$RUN" <<'EOF'
 import os, socket, struct, sys, time
 run = sys.argv[1]
@@ -103,6 +103,8 @@ def telnet(user):   # rechaza cada opción (IAC DO/WILL) y responde a login y pa
             for i in range(len(data) - 2):
                 if data[i] == 255 and data[i + 1] in (251, 253):   # WILL/DO -> DONT/WONT
                     s.sendall(bytes([255, 254 if data[i + 1] == 251 else 252, data[i + 2]]))
+            seen = data.replace(b"\xff", b"").decode("ascii", "replace").strip()
+            if seen: print(f"  telnet recibe: {seen[-60:]!r}")
             if b"login:" in data or b"assword:" in data: break
         s.sendall(line.encode() + b"\r\n")
     time.sleep(2); s.close()
@@ -143,6 +145,14 @@ indexed() {
   for s in ssh telnet ftp mysql redis http; do
     n="$(count "$(q_marked $s)")"; echo "  $s: $n evento(s) con la marca $RUN-$s"; echo "| $s | $n |" >> "$T/counts"
   done
+  if [ "$rc" != 0 ]; then   # qué registró de verdad cada señuelo para el tráfico de fuera (sin el latido)
+    echo "  cowrie.json, tráfico que no es de loopback:"
+    docker run --rm -v honeylogs-cowrie:/v:ro "$BB" cat /v/cowrie.json | grep -v '"src_ip": *"127.0.0.1"' \
+      | python3 -c 'import json,sys
+for l in sys.stdin:
+    e = json.loads(l); print("   ", e.get("eventid"), e.get("src_ip"), e.get("username", ""), e.get("message", "")[:90])' | tail -20
+    docker logs --tail 25 hp-cowrie 2>&1 | sed 's/^/    cowrie: /'
+  fi
   return $rc
 }
 step "Un evento nuevo por SSH, Telnet, FTP, MySQL, Redis y HTTP (marca $RUN)" indexed
