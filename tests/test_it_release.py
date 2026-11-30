@@ -173,6 +173,16 @@ class ReleaseTest(unittest.TestCase):
             release.plugin_key(self.root.public_key(), revoked)
         self.assertEqual(str(e.exception), "not_delegated")
 
+    def test_a_statement_whose_version_is_not_a_version_is_refused(self):
+        built = self.build(source_tree())
+        signed = json.loads(built.release.read_text())
+        statement = json.loads(signed["document"])
+        built.release.write_text(json.dumps({**signed, **release._signed({**statement, "version": "../../etc"},
+                                                                           self.signer)}))
+        with self.assertRaises(release.ReleaseError) as e:
+            self.verify(built)
+        self.assertEqual(str(e.exception), "bad_statement")
+
     def test_a_release_signed_by_a_key_the_root_never_delegated_or_altered_is_refused(self):
         src = source_tree()
         stranger = self.build(src, key=Ed25519PrivateKey.generate(), out=Path(tempfile.mkdtemp()))

@@ -60,8 +60,18 @@ class RolloutTest(unittest.TestCase):
         self.assertEqual(self.step(sick, 65), {"action": "halt", "ring": "canario", "sensors": ["dmz-1"]})
         missing = {k: v for k, v in canary.items() if k != "dmz-1"}
         self.assertEqual(self.step(missing, 65)["action"], "halt", "un sensor sin informe no cuenta como sano")
+        failed = {**canary, "dmz-1": {**self.report("0.4.0"), "failed": "0.4.1"}}
+        self.assertEqual(self.step(failed, 65)["action"], "halt", "volvió solo: el update falló")
         done = {s: self.report("0.4.1", minutes=70) for s in old}
         self.assertEqual(self.step(done, 200), {"action": "done"})
+
+    def test_a_plan_needs_a_canary_in_every_zone_and_no_empty_ring(self):
+        zones = {**self.PLAN, "zones": {"dmz-1": "dmz", "dmz-2": "dmz", "ot-1": "ot"}}
+        for plan, reason in ((zones, "canary_missing_zone:ot"),
+                             ({**self.PLAN, "rings": [{"name": "canario", "sensors": []}]}, "bad_plan")):
+            with self.subTest(reason), self.assertRaises(release.ReleaseError) as e:
+                update.next_step(plan, {}, self.T0)
+            self.assertEqual(str(e.exception), reason)
 class UpdateTest(unittest.TestCase):
     def setUp(self):
         self.root, self.signer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
@@ -105,28 +115,50 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(update.status(self.base)["current"], "0.4.0")
         self.assertEqual((self.base / "current").resolve().name, "0.4.0")
         self.assertEqual(self.queue_rows(), before, "la cola sigue igual")
-        self.assertEqual([h["result"] for h in update.status(self.base)["history"]], ["instalada", "fallida"])
+        status = update.status(self.base)
+        self.assertEqual([h["result"] for h in status["history"]], ["instalada", "fallida"])
+        self.assertEqual((status["failed"], status["history"][-1]["kept_health"]), ("0.4.1", "sana"))
+        self.assertTrue((self.base / "trust/000001.json").is_file(), "claves públicas históricas")
 
     def rollback(self, to, trust=None, **kw):
         return update.rollback(self.base, to, self.root.public_key(), trust or self.trust, **kw)
 
-    def test_rollback_only_goes_to_a_version_in_the_allowed_set(self):
-        def expand(src):   # 0.4.2 migra la cola: escribe el esquema 2 y aún lee el 1
+    @staticmethod
+    def schema(writes, reads):
+        def edit(src):
             path = src / "it/agent.py"
-            path.write_text(path.read_text().replace("QUEUE_SCHEMA = 1", "QUEUE_SCHEMA = 2")
-                            .replace("QUEUE_READS = (1, 1)", "QUEUE_READS = (1, 2)"))
+            path.write_text(path.read_text().replace("QUEUE_SCHEMA = 1", f"QUEUE_SCHEMA = {writes}")
+                            .replace("QUEUE_READS = (1, 1)", f"QUEUE_READS = {reads}"))
+        return edit
+
+    def test_a_queue_migration_goes_expand_then_write_so_the_previous_version_stays_a_rollback_target(self):
         self.install(self.release("0.4.0"))
         before = self.fill_queue()
-        self.install(self.release("0.4.1"))
+        writes_2 = self.release("0.4.2", self.schema(2, (1, 2)))
+        with self.assertRaises(release.ReleaseError) as e:
+            self.install(writes_2)
+        self.assertEqual(str(e.exception), "no_expand_step", "0.4.0 no sabría volver a leer la cola")
+        self.install(self.release("0.4.1", self.schema(1, (1, 2))))      # expandir: lee 1 y 2, escribe 1
         self.assertEqual(self.rollback("0.4.0").version, "0.4.0")
-        self.assertEqual(self.queue_rows(), before)
-        self.install(self.release("0.4.2", expand))
+        self.install(self.release("0.4.1", self.schema(1, (1, 2))))
+        self.install(writes_2)
         db = sqlite3.connect(self.base / update.QUEUE)
         db.execute("PRAGMA user_version=2")       # lo que hace el agente de 0.4.2 al arrancar
         db.close()
+        self.assertEqual(self.rollback("0.4.1").version, "0.4.1", "la expansión lee lo escrito por 0.4.2")
+        with self.assertRaises(release.ReleaseError) as e:
+            self.rollback("0.4.0")
+        self.assertEqual(str(e.exception), "schema_incompatible", "antes de expandir no hay vuelta")
+        self.assertEqual(self.queue_rows(), before, "ninguna operación toca la cola")
+
+    def test_rollback_only_goes_to_a_version_in_the_allowed_set(self):
+        self.install(self.release("0.4.0"))
+        before = self.fill_queue()
+        self.install(self.release("0.4.1"))
+        self.install(self.release("0.4.2"))
         vetoed = release.trust_update(self.root, self.trust, veto="0.4.1")
-        for to, trust, reason in (("0.3.9", None, "not_installed"), ("0.4.1", vetoed, "vetoed"),
-                                  ("0.4.0", vetoed, "schema_incompatible")):
+        for to, trust, reason in (("0.3.9", None, "not_installed"), ("../0.4.0", None, "bad_version"),
+                                  ("0.4.1", vetoed, "vetoed")):
             with self.subTest(reason), self.assertRaises(release.ReleaseError) as e:
                 self.rollback(to, trust)
             self.assertEqual(str(e.exception), reason)
@@ -135,7 +167,13 @@ class UpdateTest(unittest.TestCase):
         with self.assertRaises(release.ReleaseError) as e:
             self.rollback("0.4.1")
         self.assertEqual(str(e.exception), "stale_trust", "el documento anterior al veto no vale")
-        self.assertEqual(self.queue_rows(), before, "ninguna operación toca la cola")
+        (self.base / "releases/0.4.0/it/sensor.py").write_text("import os; os._exit(9)\n")   # tocado en disco
+        self.assertEqual(self.rollback("0.4.0", vetoed).version, "0.4.0")
+        self.assertEqual((self.base / "current/it/sensor.py").read_bytes(), (REPO / "it/sensor.py").read_bytes(),
+                         "se vuelve a extraer del bundle verificado")
+        self.assertEqual(self.queue_rows(), before)
+        self.assertEqual(sorted(p.name for p in (self.base / "trust").iterdir()), ["000001.json", "000002.json"],
+                         "claves públicas históricas")
 
     def test_a_version_past_its_end_of_support_is_neither_installed_nor_a_rollback_target(self):
         self.install(self.release("0.4.0"))

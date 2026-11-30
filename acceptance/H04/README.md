@@ -105,12 +105,14 @@ Límites de este corte:
 
 `it/update.py` instala en un directorio base las releases que verifica `release.py`: cada versión queda
 extraída en `releases/<versión>` junto a su declaración y bundle firmados (`signed/`), `current` apunta a la que
-está en servicio y se cambia de forma atómica, `data/` guarda la cola y ninguna operación la toca, `trust/`
+está en servicio y se cambia de forma atómica (cada instalación o reversión vuelve a extraer el código de los
+bytes verificados), `data/` guarda la cola y ninguna operación la toca, `trust/`
 archiva cada documento de confianza aceptado (claves públicas históricas) y `state.json` recuerda la versión en
-servicio, el mayor número de serie visto y el historial. La cola declara su esquema (`PRAGMA user_version`) y
-cada versión, en su declaración firmada, qué esquema escribe y qué rango lee: una migración expande (la versión
-nueva escribe N+1 y aún lee N) para que la anterior siga siendo destino de reversión, y sólo cuando ninguna
-versión del conjunto permitido necesita N se contrae.
+servicio, el mayor número de serie visto, la última versión que falló y el historial. La cola declara su
+esquema (`PRAGMA user_version`) y cada versión, en su declaración firmada, qué esquema escribe y qué rango lee.
+Un cambio de formato va en tres releases: expandir (lee N y N+1, escribe N), escribir N+1 (sólo se instala sobre
+una que ya lo lee: si no, `no_expand_step`) y contraer. Así la versión anterior a cada paso sabe leer lo que hay
+en disco, tanto para la vuelta automática como para la reversión.
 
 ```bash
 python3 it/update.py install  --base /opt/winnie --root raiz.pub.pem --trust trust.json \
@@ -127,18 +129,21 @@ cd tests && python3 -m unittest test_it_update -v
 |---|---|---|
 | Esquema de cola | La cola guarda su esquema; una versión no abre la escrita por un esquema que no sabe leer y no la toca | `test_a_queue_written_by_a_newer_schema_is_not_opened` |
 | Instalación verificada | La release verificada queda en servicio y se recuerda el número de serie del documento | `test_a_verified_release_is_installed_and_becomes_current` |
-| Update fallido y retorno | Una versión que no arranca no pasa la comprobación de salud (`health_failed`): vuelve sola a la anterior, la cola queda igual y el historial dice `fallida` | `test_a_failed_update_goes_back_by_itself_and_keeps_the_queue` |
-| Reversión sólo al conjunto permitido | Vuelve a una versión instalada con la cola intacta; no instalada `not_installed`; vetada `vetoed`; tras migrar la cola a un esquema que la destino no lee `schema_incompatible`; el documento anterior al veto `stale_trust`; un rechazo no cambia la versión en servicio | `test_rollback_only_goes_to_a_version_in_the_allowed_set` |
+| Update fallido y retorno | Una versión que no arranca no pasa la comprobación de salud (`health_failed`): vuelve sola a la anterior, se comprueba que ésta vuelve a estar sana, la cola queda igual, el documento de confianza sigue archivado y el estado dice qué versión falló | `test_a_failed_update_goes_back_by_itself_and_keeps_the_queue` |
+| Migración compatible | Escribir un esquema nuevo sin expandir antes `no_expand_step`; tras expandir se vuelve a la anterior; con la cola ya en el esquema nuevo se vuelve a la expansión, no a la de antes (`schema_incompatible`); la cola no cambia | `test_a_queue_migration_goes_expand_then_write_so_the_previous_version_stays_a_rollback_target` |
+| Reversión sólo al conjunto permitido | No instalada `not_installed`; nombre que no es una versión `bad_version` (y una declaración firmada con una versión así `bad_statement`); vetada `vetoed`; el documento anterior al veto `stale_trust`; un rechazo no cambia la versión en servicio; el código tocado en disco se reemplaza por el del bundle verificado; la cola y las claves públicas históricas se conservan | `test_rollback_only_goes_to_a_version_in_the_allowed_set`, `test_a_statement_whose_version_is_not_a_version_is_refused` |
 | Fin de soporte | Hasta su último día se vuelve a ella; después ni se instala ni se vuelve (`eol`) | `test_a_version_past_its_end_of_support_is_neither_installed_nor_a_rollback_target` |
-| Despliegue por anillos | Primero el canario; el siguiente anillo espera al rodaje; un canario enfermo o sin informe detiene el despliegue | `test_the_canary_ring_goes_first_soaks_and_a_sick_canary_stops_the_rollout` |
-| Retirada | Con cola sin entregar se niega (`queue_not_empty`) salvo que se pida descartarla; borra código, cola y claves privadas; conserva estado y documentos de confianza; después no instala nada (`retired`) | `test_retiring_a_sensor_removes_code_data_and_private_keys_but_keeps_the_public_record` |
+| Despliegue por anillos | Primero el canario; el siguiente anillo espera al rodaje; un canario enfermo, sin informe o cuyo update falló detiene el despliegue; el canario debe tener un sensor de cada zona (`canary_missing_zone`) y ningún anillo vacío (`bad_plan`) | `test_the_canary_ring_goes_first_soaks_and_a_sick_canary_stops_the_rollout`, `test_a_plan_needs_a_canary_in_every_zone_and_no_empty_ring` |
+| Retirada | Con cola sin entregar se niega (`queue_not_empty`) salvo que se pida descartarla (las retenidas tras un rechazo constan aparte); deja constancia antes de borrar; borra código, cola y claves privadas; conserva estado y documentos de confianza; después no instala nada (`retired`) | `test_retiring_a_sensor_removes_code_data_and_private_keys_but_keeps_the_public_record` |
 | Línea de comandos | Instala, informa y rechaza con motivo; `--health-cmd` del operador que falla deja la anterior y su motivo en el historial | `test_the_command_line_installs_reports_and_refuses_with_a_reason` |
 
 Límites de este corte:
 
 - La comprobación de salud por defecto arranca el código nuevo en un intérprete aislado y comprueba que lee la
   cola; reiniciar la unidad y esperar el latido es el `--health-cmd` del operador, que se prueba en las VM.
-- Los recibos viven en la base de la consola, que `update.py` no toca. La migración de su esquema y el acta de
+- Las releases anteriores a H04c no declaran esquema: se tratan como escritoras y lectoras del esquema 1.
+- Los recibos viven en la base de la consola, que `update.py` no toca: el código de la consola se actualiza
+  igual, pero la recepción con datos intactos sólo está probada para la cola del sensor. La migración de su esquema y el acta de
   restauración desde snapshot llegan con la instalación offline (H04d).
 - `next` decide con los informes que recibe (versión y desde cuándo de cada `status`, sano o no según la
   consola): el latido aún no lleva la versión instalada, así que el operador los reúne.

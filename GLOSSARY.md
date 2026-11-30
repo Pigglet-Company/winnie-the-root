@@ -254,7 +254,7 @@ Las versiones a las que se puede volver: ya instaladas en ese sensor, no vetadas
 _Avoid_: versiones anteriores (no todas lo son)
 
 **Esquema de cola**:
-La versión del formato en que el agente guarda la cola en disco. Cada versión del software declara cuál escribe y qué rango sabe leer; un cambio se hace en tres pasos (expandir, leer ambas, contraer) para que la anterior siga siendo destino de reversión.
+La versión del formato en que el agente guarda la cola en disco. Cada versión del software declara cuál escribe y qué rango sabe leer; un cambio va en tres versiones (expandir para leer ambos, escribir el nuevo, contraer) para que la anterior a cada paso siga siendo destino de reversión.
 _Avoid_: migración (es el cambio, no el formato), versión de base de datos
 
 **Fin de soporte**:
