@@ -1,0 +1,232 @@
+"""Custodia del colector IT (H01; diseño §9, «Frontera de persistencia»).
+
+Una transacción PostgreSQL por registro valida identidad y tamaño y guarda bytes exactos, SHA-256,
+metadatos de adquisición y recibo firmado (Ed25519). El resultado por ítem se devuelve sólo tras el
+commit. Mismo event_id y mismos bytes: duplicado con el primer recibo. Mismo event_id con otros
+bytes, o secuencia reutilizada: conflicto que preserva lo primero e impugna la fuente con una
+incidencia. Un rechazo cuenta motivo por sensor sin guardar el payload.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+import psycopg
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from psycopg.types.json import Jsonb
+
+import contract
+from agent import MAX_ITEM, rfc3339
+
+POLICY = {"sensitivity": "restricted", "purpose": "incident-triage", "policy": "IT-7d-v1"}
+TTL = timedelta(days=7)   # valor del fixture IT; el responsable aprueba el real (diseño, «Custodia y privacidad»)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS originals (
+  tenant_id text NOT NULL, event_id text NOT NULL, sensor_id text NOT NULL,
+  boot_id text NOT NULL, sequence bigint NOT NULL, kind text NOT NULL,
+  raw bytea NOT NULL, raw_sha256 text NOT NULL, envelope jsonb NOT NULL, acquisition jsonb NOT NULL,
+  received_at timestamptz NOT NULL, receipt_id uuid NOT NULL UNIQUE, receipt jsonb NOT NULL,
+  PRIMARY KEY (tenant_id, event_id),
+  UNIQUE (tenant_id, sensor_id, boot_id, sequence)
+);
+CREATE TABLE IF NOT EXISTS incidents (
+  id bigserial PRIMARY KEY, tenant_id text NOT NULL, sensor_id text NOT NULL, event_id text NOT NULL,
+  reason text NOT NULL, detail jsonb NOT NULL, opened_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS enroll_tokens (
+  token_sha256 text PRIMARY KEY, tenant_id text NOT NULL, sensor_id text NOT NULL,
+  expires_at timestamptz NOT NULL, used_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS sensor_certs (
+  serial text PRIMARY KEY, tenant_id text NOT NULL, sensor_id text NOT NULL,
+  not_after timestamptz NOT NULL, revoked_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS rejections (
+  tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
+  n bigint NOT NULL, PRIMARY KEY (tenant_id, sensor_id, reason, producer_version)
+);
+"""
+
+
+def new_signing_key() -> Ed25519PrivateKey:
+    return Ed25519PrivateKey.generate()
+
+
+def _canon(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def verify_receipt(public_key: Ed25519PublicKey, receipt: dict[str, str]) -> bool:
+    try:
+        public_key.verify(base64.b64decode(receipt["sig"]), receipt["body"].encode())
+        return True
+    except (InvalidSignature, KeyError, binascii.Error):
+        return False
+
+
+class Store:
+    def __init__(self, dsn: str, collector_id: str, signing_key: Ed25519PrivateKey,
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+        self.dsn, self.collector_id, self.key, self.now = dsn, collector_id, signing_key, now
+
+    def connect(self) -> psycopg.Connection:
+        # autocommit: cada c.transaction() es un BEGIN…COMMIT real; el resultado sale tras el commit.
+        return psycopg.connect(self.dsn, autocommit=True)
+
+    def migrate(self) -> None:
+        with self.connect() as c:
+            c.execute(SCHEMA)
+
+    def public_key(self) -> Ed25519PublicKey:
+        return self.key.public_key()
+
+    def public_key_pem(self) -> bytes:
+        return self.public_key().public_bytes(serialization.Encoding.PEM,
+                                              serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    # -- ingesta -----------------------------------------------------------------------------
+    def ingest(self, identity: dict[str, str], items: list[dict[str, Any]],
+               batch_id: str | None = None) -> list[dict[str, Any]]:
+        """identity: tenant_id, sensor_id y huella del certificado autenticado."""
+        batch_id = batch_id or str(uuid.uuid4())
+        with self.connect() as c:
+            return [self._one(c, identity, item, batch_id, i) for i, item in enumerate(items)]
+
+    def _one(self, c: psycopg.Connection, ident: dict[str, str], item: Any, batch_id: str,
+             index: int) -> dict[str, Any]:
+        eid = item.get("event_id") if isinstance(item, dict) else None
+        reason, raw = self._check(ident, item)
+        if reason:
+            self._reject(c, ident, item, reason)
+            return {"event_id": eid, "result": "rejected", "reason": reason}
+        received = self.now()
+        envelope = {k: v for k, v in item.items() if k != "raw"} | POLICY | {
+            "received_at": rfc3339(received), "expires_at": rfc3339(received + TTL)}
+        acquisition = {"collector": self.collector_id, "batch_id": batch_id, "item_index": index,
+                       "peer_cert_sha256": ident["peer_cert_sha256"],
+                       "config_ref": (item.get("provenance") or {}).get("config_ref")}
+        receipt_id = str(uuid.uuid4())
+        body = _canon({"receipt_id": receipt_id, "collector": self.collector_id,
+                       "tenant_id": ident["tenant_id"], "sensor_id": ident["sensor_id"], "event_id": eid,
+                       "raw_sha256": item["raw_sha256"],
+                       "context_sha256": hashlib.sha256(_canon(acquisition).encode()).hexdigest(),
+                       "received_at": envelope["received_at"]})
+        receipt = {"body": body, "sig": base64.b64encode(self.key.sign(body.encode())).decode()}
+        envelope["provenance"] = dict(envelope.get("provenance") or {}) | {
+            "collector": self.collector_id, "receipt_id": receipt_id}
+        try:
+            with c.transaction():
+                c.execute("""INSERT INTO originals (tenant_id, event_id, sensor_id, boot_id, sequence, kind, raw,
+                             raw_sha256, envelope, acquisition, received_at, receipt_id, receipt)
+                             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                          (ident["tenant_id"], eid, ident["sensor_id"], item["boot_id"], item["sequence"],
+                           item["kind"], raw, item["raw_sha256"], Jsonb(envelope), Jsonb(acquisition),
+                           received, receipt_id, Jsonb(receipt)))
+        except psycopg.errors.UniqueViolation:
+            return self._existing(c, ident, item)
+        return {"event_id": eid, "result": "accepted", "receipt_id": receipt_id,
+                "received_at": envelope["received_at"]}
+
+    def _check(self, ident: dict[str, str], item: Any) -> tuple[str | None, bytes]:
+        if not isinstance(item, dict):
+            return "malformed", b""
+        if (item.get("tenant_id"), item.get("sensor_id")) != (ident["tenant_id"], ident["sensor_id"]):
+            return "identity_mismatch", b""
+        if contract.writer_problems(item):
+            return "contract", b""
+        try:
+            raw = base64.b64decode(item.get("raw", ""), validate=True)
+        except (binascii.Error, TypeError):
+            return "malformed", b""
+        if len(raw) > MAX_ITEM:
+            return "too_large", b""
+        if hashlib.sha256(raw).hexdigest() != item["raw_sha256"]:
+            return "hash_mismatch", b""
+        return None, raw
+
+    def _existing(self, c: psycopg.Connection, ident: dict[str, str], item: dict[str, Any]) -> dict[str, Any]:
+        eid = item["event_id"]
+        row = c.execute("""SELECT raw_sha256, boot_id, sequence, receipt_id, received_at FROM originals
+                           WHERE tenant_id=%s AND event_id=%s""", (ident["tenant_id"], eid)).fetchone()
+        if row and (row[0], row[1], row[2]) == (item["raw_sha256"], item["boot_id"], item["sequence"]):
+            return {"event_id": eid, "result": "duplicate", "receipt_id": str(row[3]),
+                    "received_at": rfc3339(row[4])}
+        reason = "content_mismatch" if row else "sequence_reused"
+        with c.transaction():
+            c.execute("""INSERT INTO incidents (tenant_id, sensor_id, event_id, reason, detail, opened_at)
+                         VALUES (%s,%s,%s,%s,%s,%s)""",
+                      (ident["tenant_id"], ident["sensor_id"], eid, reason,
+                       Jsonb({"boot_id": item["boot_id"], "sequence": item["sequence"],
+                              "raw_sha256": item["raw_sha256"]}), self.now()))
+        return {"event_id": eid, "result": "conflict", "reason": reason}
+
+    def _reject(self, c: psycopg.Connection, ident: dict[str, str], item: Any, reason: str) -> None:
+        prov = item.get("provenance") if isinstance(item, dict) else None
+        version = str((prov or {}).get("version", "unknown"))[:32] if isinstance(prov, dict) else "unknown"
+        with c.transaction():
+            c.execute("""INSERT INTO rejections VALUES (%s,%s,%s,%s,1) ON CONFLICT
+                         (tenant_id, sensor_id, reason, producer_version) DO UPDATE SET n = rejections.n + 1""",
+                      (ident["tenant_id"], ident["sensor_id"], reason, version))
+
+    # -- alta y revocación --------------------------------------------------------------------
+    def create_token(self, tenant_id: str, sensor_id: str, ttl: timedelta = timedelta(hours=1)) -> str:
+        """Token de un uso para el alta de un sensor. Sólo se guarda su hash."""
+        token = secrets.token_urlsafe(32)
+        with self.connect() as c:
+            c.execute("INSERT INTO enroll_tokens VALUES (%s,%s,%s,%s,NULL)",
+                      (hashlib.sha256(token.encode()).hexdigest(), tenant_id, sensor_id, self.now() + ttl))
+        return token
+
+    def redeem_token(self, token: str) -> tuple[str, str] | None:
+        """Consume el token (atómico). Devuelve (tenant, sensor) o None si no vale."""
+        with self.connect() as c:
+            row = c.execute("""UPDATE enroll_tokens SET used_at=%s WHERE token_sha256=%s AND used_at IS NULL
+                               AND expires_at > %s RETURNING tenant_id, sensor_id""",
+                            (self.now(), hashlib.sha256(token.encode()).hexdigest(), self.now())).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def record_cert(self, serial: str, tenant_id: str, sensor_id: str, not_after: datetime) -> None:
+        with self.connect() as c:
+            c.execute("INSERT INTO sensor_certs VALUES (%s,%s,%s,%s,NULL)", (serial, tenant_id, sensor_id, not_after))
+
+    def revoke(self, tenant_id: str, sensor_id: str) -> int:
+        """Revoca todos los certificados vigentes del sensor; efecto en la siguiente petición."""
+        with self.connect() as c:
+            return c.execute("""UPDATE sensor_certs SET revoked_at=%s WHERE tenant_id=%s AND sensor_id=%s
+                                AND revoked_at IS NULL""", (self.now(), tenant_id, sensor_id)).rowcount
+
+    def cert_active(self, serial: str, tenant_id: str, sensor_id: str) -> bool:
+        with self.connect() as c:
+            return c.execute("""SELECT 1 FROM sensor_certs WHERE serial=%s AND tenant_id=%s AND sensor_id=%s
+                                AND revoked_at IS NULL AND not_after > %s""",
+                             (serial, tenant_id, sensor_id, self.now())).fetchone() is not None
+
+    # -- lectura -----------------------------------------------------------------------------
+    def event(self, tenant_id: str, event_id: str) -> dict[str, Any] | None:
+        with self.connect() as c:
+            row = c.execute("SELECT raw, envelope, acquisition, receipt FROM originals WHERE tenant_id=%s AND event_id=%s",
+                            (tenant_id, event_id)).fetchone()
+        return row and {"raw": bytes(row[0]), "envelope": row[1], "acquisition": row[2], "receipt": row[3]}
+
+    def count(self) -> int:
+        with self.connect() as c:
+            return c.execute("SELECT count(*) FROM originals").fetchone()[0]
+
+    def incidents(self) -> list[dict[str, Any]]:
+        with self.connect() as c:
+            rows = c.execute("SELECT sensor_id, event_id, reason, detail FROM incidents ORDER BY id").fetchall()
+        return [{"sensor_id": r[0], "event_id": r[1], "reason": r[2], "detail": r[3]} for r in rows]
+
+    def rejections(self) -> dict[tuple[str, str], int]:
+        with self.connect() as c:
+            rows = c.execute("SELECT sensor_id, reason, sum(n) FROM rejections GROUP BY 1, 2").fetchall()
+        return {(r[0], r[1]): int(r[2]) for r in rows}
