@@ -1,0 +1,12 @@
+{
+  "schema_version":"1.0","event_id":"E2","tenant_id":"T1","sensor_id":"S1",
+  "boot_id":"B1","sequence":2,"session_id":"A","parent_event_id":"E1",
+  "kind":"auth.result","observed_at":"2026-11-25T10:00:02Z",
+  "received_at":"2026-11-25T10:00:03Z",
+  "clock":{"state":"synced","offset_ms":0,"uncertainty_ms":50,"source":"ntp-1"},
+  "provenance":{"producer":"http-decoy","version":"1.0.0","build":"fixture-1","config_ref":"P1","collector":"C1","receipt_id":"R2"},
+  "raw_ref":"raw/E2.json","raw_sha256":"e6f1ff7bad3441c854f26f24c0bc948fe0d819a190d2b580c8b8faac24db6e89",
+  "sensitivity":"restricted","purpose":"incident-triage","policy":"IT-7d-v1",
+  "expires_at":"2026-12-02T10:00:03Z",
+  "data":{"method":"basic","outcome":"failed","status":401}
+}

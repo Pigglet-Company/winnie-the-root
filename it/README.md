@@ -1,0 +1,21 @@
+# Piloto IT (candidato H01)
+
+Camino del perfil `piloto/it-minimo` (diseño §9): listener HTTP → agente con cola local →
+colector mTLS → PostgreSQL. Vive aparte de `modules/` y no forma parte del bundle académico: ni
+`scripts/up.sh` ni las imágenes del TFM lo arrancan.
+
+| Pieza | Qué hace |
+|---|---|
+| `listener.py` | Señuelo HTTP mínimo: siempre 401 con desafío Basic. Límites antes de leer (8 KiB de cabecera, 64 KiB de cuerpo declarado, sin chunked). Minimiza antes de emitir: clase, resultado, sesión técnica y perfil; nunca ruta, cabeceras, cuerpo ni credencial. TLS obligatorio fuera de loopback. |
+| `agent.py` | Asigna event_id, boot y secuencia una vez y guarda los bytes exactos en SQLite (WAL). Exige volumen dm-crypt salvo `--allow-unencrypted-queue`. Lotes de 100 ítems / 1 MiB, resultado por ítem, cola de 256 MiB con pérdida contada e incidencia reservada, latido cada 10 s con contadores. |
+| `contract.py` | Reglas del contrato v1.0 ([contracts/it-v1](../contracts/it-v1/README.md)). |
+
+```bash
+python3 it/listener.py --host 0.0.0.0 --port 8443 --cert c.pem --key k.pem \
+  --queue /srv/winnie-queue/queue.db --tenant T1 --sensor S1
+```
+
+Pruebas: `python3 -m unittest tests.test_it_contract tests.test_it_listener tests.test_it_agent`.
+
+Pendiente en H01: colector mTLS con alta inicial, transacción PostgreSQL por registro y recibos;
+vista mínima de evento, recibo, cola, latido y reloj; aceptación de extremo a extremo.

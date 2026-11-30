@@ -98,3 +98,41 @@ _Avoid_: laguna, gap
 **Reanudación**:
 El primer latido que llega después de un silencio. Cierra el hueco de visibilidad.
 _Avoid_: recuperación, vuelta
+
+## Piloto IT
+
+**Sensor**:
+La máquina desplegada en la red de un cliente que aloja el señuelo y su agente. Tiene identidad propia, distinta de la del colector.
+_Avoid_: honeypot (como máquina), nodo
+
+**Arranque**:
+Cada puesta en marcha del agente de un sensor. Un arranque nuevo empieza su propia secuencia, también tras restaurar una copia.
+_Avoid_: reinicio (como identificador), sesión del agente
+
+**Secuencia**:
+El número de orden que el agente da a cada ocurrencia dentro de un arranque. Un salto en la secuencia es una falta, no un error de numeración.
+_Avoid_: contador, offset
+
+**Original**:
+Los bytes exactos del registro mínimo que emite el productor tras minimizar. Nunca se recodifican al reintentar ni al exportar.
+_Avoid_: raw (como petición completa), payload
+
+**Sesión técnica**:
+Una conexión de transporte con el señuelo. Reutilizarla mantiene la sesión; otra conexión es otra sesión, aunque venga de la misma IP.
+_Avoid_: sesión de usuario, login
+
+**Presentación de credencial**:
+Una petición que trae credencial. Un sondeo sin credencial recibe el mismo rechazo, pero no es una presentación.
+_Avoid_: intento de login (para un sondeo)
+
+**Recibo**:
+La constancia que da el colector de haber guardado un original. Sólo se emite después de guardarlo.
+_Avoid_: ACK (como sinónimo de entrega)
+
+**Duplicado**:
+Un original que llega otra vez con la misma identidad y los mismos bytes. Recibe el recibo de la primera vez.
+_Avoid_: repetido, conflicto
+
+**Conflicto**:
+Una identidad que llega con bytes distintos de los ya guardados, o una secuencia reutilizada. Se conserva lo primero recibido y se impugna la fuente.
+_Avoid_: duplicado, colisión de hash
