@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from visibility import HEALTH_KQL  # una sola definición de «latido» para paneles y diagnóstico
+
 IDX = "honeypot-events"
 UPDATED = "2026-11-23T00:00:00.000Z"
 NOT_OTHER = 'NOT attack_type:"other"'
@@ -110,17 +112,20 @@ vis("hp-controls", "Filtros (servicio, honeypot, tipo de ataque, IP)", "input_co
      "updateFiltersOnChange": True, "useTimeFilter": True, "pinFilters": False},
     [], g(0, 0, 48, 7))
 
+# Los latidos (healthcheck de cada señuelo) no son eventos: se cuentan aparte, en su propio panel.
+NOT_HEALTH = f"not {HEALTH_KQL}"
+
 # Fila 1: KPIs
-vis("hp-total", "Eventos totales", "metric", METRIC, [COUNT], g(0, 7, 8, 9))
-vis("hp-by-service", "Eventos por servicio", "pie", PIE, [COUNT, terms("2", "service")], g(8, 7, 10, 9))
+vis("hp-total", "Eventos totales", "metric", METRIC, [COUNT], g(0, 7, 8, 9), NOT_HEALTH)
+vis("hp-by-service", "Eventos por servicio", "pie", PIE, [COUNT, terms("2", "service")], g(8, 7, 10, 9), NOT_HEALTH)
 vis("hp-attack-type", "Top attack_type", "pie", PIE, [COUNT, terms("2", "attack_type", size=12)], g(18, 7, 15, 9), NOT_OTHER)
 vis("hp-mitre-tactic", "Tácticas MITRE ATT&CK", "pie", PIE, [COUNT, terms("2", "mitre_tactic")], g(33, 7, 15, 9))
 
 # Fila 2: series temporales
 vis("hp-ts-hour", "Eventos por hora (por honeypot)", "histogram", xy_params("histogram"),
-    [COUNT, date_hist("2", "h"), terms("3", "honeypot", schema="group")], g(0, 16, 24, 13))
+    [COUNT, date_hist("2", "h"), terms("3", "honeypot", schema="group")], g(0, 16, 24, 13), NOT_HEALTH)
 vis("hp-ts-day", "Eventos por día (por tipo de ataque)", "histogram", xy_params("histogram"),
-    [COUNT, date_hist("2", "d"), terms("3", "attack_type", schema="group", size=12)], g(24, 16, 24, 13))
+    [COUNT, date_hist("2", "d"), terms("3", "attack_type", schema="group", size=12)], g(24, 16, 24, 13), NOT_HEALTH)
 
 # Fila 3: geografía + atacantes
 vis("hp-map", "Mapa de atacantes (requiere GeoIP)", "tile_map", TILE_MAP,
@@ -181,6 +186,12 @@ objects.append({
         "kibanaSavedObjectMeta": {"searchSourceJSON": search_source("")}},
     "references": index_ref(), "migrationVersion": {"search": "7.9.3"}, "updated_at": UPDATED})
 panels.append(("search", "hp-search-events", g(0, 88, 48, 22)))
+
+# Fila 8: latido de cada señuelo. Un tramo vacío es un hueco de visibilidad, no «cero ataques»;
+# tools/visibility.py lo diagnostica (silencio, cero eventos, reanudación).
+vis("hp-heartbeat", "Latido de los señuelos (tramo vacío = sin visibilidad)", "histogram",
+    xy_params("histogram"), [COUNT, date_hist("2", "auto"), terms("3", "honeypot", schema="group")],
+    g(0, 110, 48, 12), HEALTH_KQL)
 
 # ============================================================ DASHBOARD
 panel_defs = []

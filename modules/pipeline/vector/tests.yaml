@@ -533,7 +533,7 @@ tests:
           - type: vrl
             source: |
               assert_eq!(.rule.ruleset, "winnie-legacy")
-              assert_eq!(.rule.version, "1.2.0")
+              assert_eq!(.rule.version, "1.3.0")
               assert_eq!(.rule.matches, [])
               assert!(!exists(.rule.id))
               assert_eq!(.attack_type, "other")
@@ -708,6 +708,69 @@ tests:
               assert_eq!(.attack_type, "recon_scan")
               assert_eq!(.mitre_technique, "T1595")
               assert_eq!(.rule.id, "connection.unauthenticated")
+
+  - name: latido_web_por_loopback_es_salud_del_sensor
+    inputs:
+      - insert_at: norm_web
+        type: log
+        log_fields:
+          message: |-
+            {"@timestamp":"2026-11-23T10:30:00.100Z","event_id":"22222222-2222-4222-8222-222222222222","honeypot":"web","service":"http","event_type":"request","src_ip":"127.0.0.1","src_port":50000,"dst_port":8080,"session_id":null,"http":{"method":"GET","path":"/","query":"","headers":{"host":"127.0.0.1:8080"},"user_agent":"Python-urllib/3.12","status":200}}
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.attack_type, "other")
+              assert!(!exists(.mitre_technique))
+              assert_eq!(.rule.id, "request.sensor_health")
+
+  - name: latido_redis_por_loopback_es_salud_del_sensor
+    inputs:
+      - insert_at: norm_opencanary
+        type: log
+        log_fields:
+          message: |-
+            {"dst_host":"127.0.0.1","dst_port":6379,"local_time":"2026-11-23 11:00:11.000000","logdata":{"CMD":"PING","ARGS":""},"logtype":17001,"node_id":"hp-opencanary","src_host":"127.0.0.1","src_port":40003,"utc_time":"2026-11-23 11:00:11.000000"}
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.service, "redis")
+              assert_eq!(.attack_type, "other")
+              assert_eq!(.rule.id, "command.sensor_health")
+
+  - name: cierre_del_latido_cowrie_tambien_es_salud_del_sensor
+    inputs:
+      - insert_at: norm_cowrie
+        type: log
+        log_fields:
+          message: |-
+            {"eventid":"cowrie.session.closed","duration":0.1,"message":"Connection lost after 0 seconds","sensor":"hp-cowrie","timestamp":"2026-11-23T10:16:20.000000Z","src_ip":"127.0.0.1","session":"0a0b0c0d0e0f"}
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.event_type, "session_close")
+              assert_eq!(.attack_type, "other")
+              assert_eq!(.rule.id, "session_close.sensor_health")
+
+  - name: login_desde_loopback_sigue_siendo_intento
+    inputs:
+      - insert_at: norm_cowrie
+        type: log
+        log_fields:
+          message: |-
+            {"eventid":"cowrie.login.failed","username":"root","password":"x","src_ip":"127.0.0.1","session":"aaaabbbbcccd","sensor":"hp-cowrie","timestamp":"2026-11-23T11:00:09.000000Z"}
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.attack_type, "brute_force")
+              assert_eq!(.rule.id, "auth.login_attempt")
 
   - name: redis_con_url_sigue_siendo_comando_redis
     inputs:

@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Diagnóstico de visibilidad por fuente: silencio frente a cero eventos, huecos y reanudación.
+
+El healthcheck de cada señuelo deja un latido cada 10 s desde loopback (rule.id *.sensor_health):
+conexión en Cowrie, PING Redis en OpenCanary y GET en la web. Con eso se distingue:
+
+  nunca_visto    la fuente no tiene ni un documento indexado
+  silencio       sin latidos durante MISSED periodos seguidos hasta ahora: nada llega
+  cero_eventos   hay latidos pero ningún evento que no sea salud en la ventana
+  activo         hay latidos y eventos
+
+Un hueco es una racha de MISSED o más periodos sin latido seguida de un latido (reanudación); el
+silencio es esa racha cuando sigue abierta. El estado del contenedor (docker inspect) es una fuente
+independiente: con el señuelo sano y sin latidos indexados, el fallo está en el pipeline.
+
+    python3 tools/visibility.py --since 2h
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from export_events import os_call  # noqa: E402  (misma consulta a OpenSearch que el export)
+
+PERIOD_S = 10  # latido cada 10 s (diseño V2, «Salud y control»)
+MISSED = 3  # aviso a tres periodos (diseño V2, «Salud y control»)
+SOURCES = {"cowrie": "hp-cowrie", "opencanary": "hp-opencanary", "web": "hp-web"}
+HEALTH_RULES = tuple(f"{et}.sensor_health" for et in ("connection", "session_close", "command", "request"))
+HEALTH = f"rule.id:({' OR '.join(HEALTH_RULES)})"        # Lucene (query_string)
+HEALTH_KQL = f"rule.id:({' or '.join(HEALTH_RULES)})"    # KQL (paneles)
+
+
+def diagnose(buckets: list[tuple[datetime, int]], events: int, ever_seen: bool,
+             container: str | None, missed: int = MISSED) -> dict[str, Any]:
+    """buckets: (inicio del periodo, latidos) en orden; container: healthy/running/exited/absent o None."""
+    if not ever_seen:
+        return {"state": "nunca_visto", "since": None, "gaps": [], "cause": "la fuente nunca ha enviado nada"}
+    gaps: list[tuple[datetime, datetime]] = []
+    last: datetime | None = None   # inicio del último periodo con latido
+    empty = 0
+    for start, count in buckets:
+        if count:
+            if empty >= missed and last is not None:
+                gaps.append((last, start))
+            last, empty = start, 0
+        else:
+            empty += 1
+    if empty >= missed:
+        if container in ("healthy", "running", "starting"):
+            cause = "el señuelo está en marcha pero sus latidos no llegan: revisa el pipeline (Vector, OpenSearch)"
+        elif container in ("exited", "absent", "unhealthy"):
+            cause = f"el señuelo no está en marcha ({container})"
+        else:
+            cause = "estado del señuelo desconocido"
+        return {"state": "silencio", "since": last, "gaps": gaps, "cause": cause}
+    return {"state": "activo" if events else "cero_eventos", "since": None, "gaps": gaps, "cause": None}
+
+
+def container_state(name: str) -> str | None:
+    res = subprocess.run(["docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                          name], capture_output=True, text=True)
+    if res.returncode != 0:
+        return "absent" if "No such" in res.stderr else None
+    status, _, health = res.stdout.strip().partition(" ")
+    return health or status if status == "running" else status
+
+
+def count(query: str) -> int:
+    return os_call("POST", "/honeypot-events/_count", {"query": {"query_string": {"query": query}}})["count"]
+
+
+def heartbeats(source: str, since: str) -> list[tuple[datetime, int]]:
+    body = {"size": 0, "query": {"bool": {"must": [
+                {"query_string": {"query": f"honeypot:{source} AND {HEALTH}"}},
+                {"range": {"@timestamp": {"gte": f"now-{since}"}}}]}},
+            "aggs": {"b": {"date_histogram": {"field": "@timestamp", "fixed_interval": f"{PERIOD_S}s",
+                                              "min_doc_count": 0,
+                                              "extended_bounds": {"min": f"now-{since}", "max": "now"}}}}}
+    res = os_call("POST", "/honeypot-events/_search", body)
+    return [(datetime.fromisoformat(b["key_as_string"].replace("Z", "+00:00")), b["doc_count"])
+            for b in res["aggregations"]["b"]["buckets"]]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--since", default="2h", help="ventana relativa, p. ej. 30m, 2h, 1d")
+    a = ap.parse_args()
+    for source, name in SOURCES.items():
+        events = count(f"honeypot:{source} AND NOT {HEALTH} AND @timestamp:>=now-{a.since}")
+        d = diagnose(heartbeats(source, a.since), events, count(f"honeypot:{source}") > 0, container_state(name))
+        line = f"{source:<11} {d['state']:<13} eventos={events}"
+        if d["since"]:
+            line += f" último latido={d['since']:%Y-%m-%dT%H:%M:%SZ}"
+        print(line + (f"  ({d['cause']})" if d["cause"] else ""))
+        for begin, end in d["gaps"]:
+            print(f"{'':<11} hueco {begin:%H:%M:%S}Z → reanudado {end:%H:%M:%S}Z")
+
+
+if __name__ == "__main__":
+    main()

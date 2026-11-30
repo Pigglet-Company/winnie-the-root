@@ -110,6 +110,27 @@ probadas no salen nunca. Cada fila lleva `ingest.provenance` (`synthetic` o `liv
 para que la hoja de cálculo lo trate como texto. En Dashboards, los paneles de contraseñas, comandos
 y payloads separan cada valor por clase de procedencia: un dato sintético se ve marcado como `synthetic`.
 
+## Latido y visibilidad
+
+El healthcheck de cada señuelo deja un latido cada 10 s desde 127.0.0.1: una conexión en Cowrie, un
+`PING` Redis en OpenCanary y un `GET /` en la web. Las reglas lo marcan `rule.id` `*.sensor_health`;
+los recuentos y series de eventos del dashboard lo dejan fuera y el panel «Latido de los señuelos» lo
+muestra por señuelo. Un tramo vacío en ese panel es un hueco de visibilidad, no «cero ataques».
+
+```bash
+python3 modules/pipeline/tools/visibility.py --since 2h
+```
+Dice, por señuelo, uno de estos estados:
+
+| Estado | Qué significa |
+|---|---|
+| `activo` | Llegan latidos y eventos |
+| `cero_eventos` | Llegan latidos, pero ningún evento: el señuelo escucha y nadie lo ha tocado |
+| `silencio` | Tres o más periodos de 10 s seguidos sin latido hasta ahora. Indica la causa: señuelo parado, o señuelo en marcha y pipeline sin entregar |
+| `nunca_visto` | La fuente no tiene ni un documento indexado |
+
+Debajo lista cada hueco cerrado: último latido antes del corte y periodo en que se reanudó.
+
 ## Avisos importantes
 
 - **No lo expongas a Internet tal cual.** El perfil `prod` usa certificados de demo y `admin` para
