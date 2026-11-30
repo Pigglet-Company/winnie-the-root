@@ -234,3 +234,7 @@ _Avoid_: error, aviso (es de visibilidad)
 **Entrega**:
 La salida de una exportación ya sellada hacia su destinatario. Se anota en la cadena de custodia; una exportación caducada no se entrega.
 _Avoid_: descarga, envío
+
+**Raíz de confianza**:
+Las claves públicas del custodio y de recibos del colector que el tercero recibe por otro canal y con las que verifica una exportación. Las copias que viajan dentro del paquete no cuentan.
+_Avoid_: certificado, clave del ZIP
