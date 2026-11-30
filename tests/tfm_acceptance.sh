@@ -151,7 +151,7 @@ indexed() {
       | python3 -c 'import json,sys
 for l in sys.stdin:
     e = json.loads(l); print("   ", e.get("eventid"), e.get("src_ip"), e.get("username", ""), e.get("message", "")[:90])' | tail -20
-    docker logs --tail 25 hp-cowrie 2>&1 | sed 's/^/    cowrie: /'
+    docker logs hp-cowrie 2>&1 | grep -v "127\.0\.0\.1\|moduli" | tail -40 | sed 's/^/    cowrie: /'
   fi
   return $rc
 }
