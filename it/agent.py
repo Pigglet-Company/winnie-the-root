@@ -39,6 +39,28 @@ PRODUCER = {"producer": "it-http-listener", "version": "1.0.0", "build": "dev", 
 COUNTERS = ("produced", "acked", "duplicate", "rejected", "conflict", "lost", "discarded")
 UNKNOWN_CLOCK = {"state": "unknown", "offset_ms": None, "uncertainty_ms": None, "source": None}
 
+# Esquema de la cola (PRAGMA user_version). Cada versión lee de QUEUE_READS[0] a QUEUE_SCHEMA: una migración
+# expande primero (la versión nueva escribe N+1 y aún lee N), así la anterior sigue siendo un destino de reversión
+# mientras su rango incluya lo que hay en disco.
+QUEUE_SCHEMA = 1
+QUEUE_READS = (1, 1)             # (mínimo, máximo); el máximo es siempre QUEUE_SCHEMA
+
+
+class QueueSchemaError(Exception):
+    """La cola en disco tiene un esquema que esta versión no sabe leer."""
+
+
+def queue_schema(path: str | os.PathLike) -> int:
+    """Esquema de una cola existente sin abrirla para escribir (0: no existe)."""
+    if not os.path.exists(path):
+        return 0
+    db = sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)
+    try:
+        return db.execute("PRAGMA user_version").fetchone()[0] or QUEUE_READS[0]
+    finally:
+        db.close()
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS counters (boot_id TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,
                                      PRIMARY KEY (boot_id, name));   -- por arranque (diseño §9)
@@ -74,10 +96,14 @@ class Agent:
         self.loss_unknown = False
         self.full = False
         self.health: Optional[Callable[[], dict[str, Any]]] = None   # salud de plugins para el latido
+        found = queue_schema(path)
+        if found and not QUEUE_READS[0] <= found <= QUEUE_SCHEMA:
+            raise QueueSchemaError(f"queue_schema:{found}")
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(_SCHEMA)
+        self.db.execute(f"PRAGMA user_version={QUEUE_SCHEMA}")
         self.boot_id = str(uuid.uuid4())
         self.seq = 0
         with self.db:

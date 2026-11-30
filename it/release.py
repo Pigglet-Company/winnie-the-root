@@ -22,11 +22,13 @@ que sólo crece y una fecha tras la que el documento ya no vale (un documento vi
     python3 it/release.py verify --root raiz.pub.pem --trust trust.json dist/winnie-it-0.4.0-rc1.release.json
     python3 it/release.py revoke --root raiz.pem --trust trust.json --key-id <id>
     python3 it/release.py veto --root raiz.pem --trust trust.json --version 0.4.0-rc1
+    python3 it/release.py eol --root raiz.pem --trust trust.json --version 0.4.0 --date 2027-06-30
     python3 it/release.py plugin-key --root raiz.pub.pem --trust trust.json --out distribucion.pub.pem
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import gzip
 import hashlib
@@ -385,6 +387,18 @@ def _tar(prefix: str, files: dict[str, bytes], mtime: int) -> bytes:
     return gzip.compress(raw.getvalue(), mtime=0)
 
 
+def _compat(src: Path) -> dict[str, Any]:
+    """Esquemas de datos que esta versión escribe y sabe leer, tomados del árbol sin ejecutarlo."""
+    consts = {}
+    for node in ast.parse((src / "it/agent.py").read_text()).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id in ("QUEUE_SCHEMA", "QUEUE_READS"):
+                consts[node.targets[0].id] = ast.literal_eval(node.value)
+    if set(consts) != {"QUEUE_SCHEMA", "QUEUE_READS"} or consts["QUEUE_READS"][1] != consts["QUEUE_SCHEMA"]:
+        raise ReleaseError("bad_compat")
+    return {"queue": {"writes": consts["QUEUE_SCHEMA"], "reads": list(consts["QUEUE_READS"])}}
+
+
 class Built(NamedTuple):
     bundle: Path
     release: Path
@@ -431,7 +445,7 @@ def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Pa
     bundle = out / f"{prefix}.tar.gz"
     bundle.write_bytes(data)
     statement = {"name": NAME, "version": version, "channel": channel,
-                 "bundle": {"file": bundle.name, "sha256": _sha256(data)},
+                 "bundle": {"file": bundle.name, "sha256": _sha256(data)}, "compat": _compat(src),
                  "sbom_sha256": _sha256(files["sbom.spdx.json"]),
                  "provenance_sha256": _sha256(files["provenance.json"])}
     release = out / f"{prefix}{RELEASE_SUFFIX}"
@@ -457,7 +471,7 @@ def _open(signed: dict[str, Any], key: Ed25519PublicKey, reason: str) -> dict[st
         raise ReleaseError(reason) from None
 
 
-EMPTY_TRUST = {"serial": 0, "delegations": [], "revoked": [], "vetoed": []}
+EMPTY_TRUST = {"serial": 0, "delegations": [], "revoked": [], "vetoed": [], "eol": {}}
 
 
 def _day(text: Optional[str]) -> date:
@@ -469,8 +483,8 @@ def _day(text: Optional[str]) -> date:
 
 def trust_update(root: Ed25519PrivateKey, signed: Optional[dict[str, Any]], *, delegate: Any = None,
                  not_after: Optional[str] = None, purpose: str = "release", revoke: Optional[str] = None,
-                 veto: Optional[str] = None, now: Optional[datetime] = None, valid_days: int = TRUST_DAYS
-                 ) -> dict[str, Any]:
+                 veto: Optional[str] = None, eol: Optional[tuple[str, str]] = None,
+                 now: Optional[datetime] = None, valid_days: int = TRUST_DAYS) -> dict[str, Any]:
     """Nueva revisión del documento de confianza firmada por la raíz: el número de serie sólo crece y la
     revisión caduca a los `valid_days`, así que cada veto alcanza a quien verifique pasado ese plazo."""
     doc = _open(signed, root.public_key(), "bad_trust") if signed else dict(EMPTY_TRUST)
@@ -488,6 +502,9 @@ def trust_update(root: Ed25519PrivateKey, signed: Optional[dict[str, Any]], *, d
         doc["revoked"] = sorted(set(doc["revoked"]) | {revoke})
     if veto is not None:
         doc["vetoed"] = sorted(set(doc["vetoed"]) | {veto})
+    if eol is not None:                      # (versión, último día de soporte)
+        _day(eol[1])
+        doc["eol"] = {**doc.get("eol", {}), eol[0]: eol[1]}
     return _signed(doc, root)
 
 
@@ -495,6 +512,8 @@ class Verified(NamedTuple):
     version: str
     channel: str
     serial: int
+    compat: dict[str, Any] = {}
+    bundle: Optional[Path] = None
 
 
 def _trust(trust: dict[str, Any], root: Ed25519PublicKey, min_serial: int, today: date) -> dict[str, Any]:
@@ -531,6 +550,8 @@ def verify(release: Path, root: Ed25519PublicKey, trust: dict[str, Any], min_ser
         raise ReleaseError("bad_statement")
     if statement["version"] in doc["vetoed"]:
         raise ReleaseError("vetoed")
+    if statement["version"] in doc.get("eol", {}) and today > _day(doc["eol"][statement["version"]]):
+        raise ReleaseError("eol")
     bundle = release.parent / Path(statement["bundle"]["file"]).name
     try:
         data = bundle.read_bytes()
@@ -543,7 +564,7 @@ def verify(release: Path, root: Ed25519PublicKey, trust: dict[str, Any], min_ser
     for name, field in (("sbom.spdx.json", "sbom_sha256"), ("provenance.json", "provenance_sha256")):
         if _sha256(members.get(prefix + name, b"")) != statement[field]:
             raise ReleaseError("bundle_mismatch")
-    return Verified(statement["version"], statement["channel"], doc["serial"])
+    return Verified(statement["version"], statement["channel"], doc["serial"], statement.get("compat", {}), bundle)
 
 
 def plugin_key(root: Ed25519PublicKey, trust: dict[str, Any], min_serial: int = 0,
@@ -584,7 +605,8 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     k = sub.add_parser("keygen", help="genera una clave Ed25519 (privada en --out, pública en .pub.pem)")
     k.add_argument("--out", required=True)
-    for name, extra in (("delegate", "--key"), ("revoke", "--key-id"), ("veto", "--version")):
+    for name, extra in (("delegate", "--key"), ("revoke", "--key-id"), ("veto", "--version"),
+                        ("eol", "--version")):
         t = sub.add_parser(name, help=f"nueva revisión de trust.json firmada por la raíz ({name})")
         t.add_argument("--root", required=True, help="clave privada raíz (offline)")
         t.add_argument("--trust", required=True)
@@ -592,6 +614,8 @@ def main() -> None:
         if name == "delegate":
             t.add_argument("--not-after", required=True, help="AAAA-MM-DD")
             t.add_argument("--purpose", choices=PURPOSES, default="release")
+        if name == "eol":
+            t.add_argument("--date", required=True, help="último día de soporte, AAAA-MM-DD")
     b = sub.add_parser("build", help="construye y firma el bundle desde un árbol identificado")
     b.add_argument("--src", default=str(ROOT))
     b.add_argument("--version", required=True)
@@ -621,13 +645,17 @@ def main() -> None:
             out.with_suffix(".pub.pem").write_bytes(key.public_key().public_bytes(
                 serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
             print(f"key_id {key_id(key.public_key())}")
-        elif a.cmd in ("delegate", "revoke", "veto"):
+        elif a.cmd in ("delegate", "revoke", "veto", "eol"):
             path = Path(a.trust)
             current = json.loads(path.read_text()) if path.exists() else None
             if a.cmd == "delegate":
                 change = {"delegate": _public(a.key), "not_after": a.not_after, "purpose": a.purpose}
+            elif a.cmd == "revoke":
+                change = {"revoke": a.key_id}
+            elif a.cmd == "veto":
+                change = {"veto": a.version}
             else:
-                change = {"revoke": a.key_id} if a.cmd == "revoke" else {"veto": a.version}
+                change = {"eol": (a.version, a.date)}
             path.write_text(json.dumps(trust_update(_private(a.root), current, **change), indent=2) + "\n")
         elif a.cmd == "build":
             adv = json.loads(Path(a.advisories).read_text()) if a.advisories else None

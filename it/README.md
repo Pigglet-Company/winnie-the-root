@@ -65,6 +65,12 @@ en el boletín de vulnerabilidades; el canal `release` exige además árbol limp
 `verify` lo comprueba frente a la clave raíz offline y el documento de confianza (`delegate`, `revoke`, `veto`),
 que también delega la clave de distribución de plugins (`delegate --purpose plugin`, `plugin-key`).
 
+Actualización (`update.py`; H04c): `install` verifica la release, la extrae junto a las anteriores y la pone
+en servicio; si no pasa la comprobación de salud vuelve sola a la que había sin tocar la cola. `rollback` sólo
+vuelve al conjunto permitido (instalada, no vetada ni fuera de soporte, y capaz de leer el esquema de la cola),
+`next` decide el siguiente anillo del despliegue y `retire` da de baja la instalación conservando su historial
+y las claves públicas. El fin de soporte lo fija la raíz (`release.py eol`).
+
 Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
 conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte
 de su vNIC y la sonda que, desde una VM controlada, comprueba que sólo alcanza el buzón en IPv4 e IPv6. `containment.py observe` lee los contadores

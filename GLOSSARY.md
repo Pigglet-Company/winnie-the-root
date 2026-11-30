@@ -219,7 +219,7 @@ _Avoid_: lista de revocación (es sólo una parte), keyring
 
 **Versión vetada**:
 Una versión que la raíz prohíbe instalar o a la que prohíbe volver, aunque su bundle esté bien firmado.
-_Avoid_: versión retirada (fin de vida), versión revocada (se revocan claves, no versiones)
+_Avoid_: versión retirada (es el fin de soporte), versión revocada (se revocan claves, no versiones)
 
 **Decisión de licencia**:
 Lo que una persona responsable resuelve sobre un componente y una versión concretos: su licencia, cómo se distribuye y qué obliga. Hasta entonces está pendiente y consta quién decide.
@@ -228,6 +228,42 @@ _Avoid_: licencia global, licencia del producto (es la decisión del componente 
 **Boletín de vulnerabilidades**:
 La lista offline de versiones afectadas con la que se comprueba un build. Sin boletín una release no sale.
 _Avoid_: escaneo de CVE, feed
+
+**Despliegue por anillos**:
+Llevar una versión a los sensores por grupos en orden: primero el anillo canario de cada zona y, sólo cuando ése está entero en la versión, sano y con el rodaje cumplido, el siguiente. Un sensor enfermo o sin informe lo detiene.
+_Avoid_: rollout a secas, despliegue gradual, oleada
+
+**Rodaje**:
+El tiempo que un anillo debe pasar sano en la versión nueva antes de que empiece el siguiente.
+_Avoid_: soak, periodo de prueba
+
+**Comprobación de salud**:
+Lo que decide, justo después de poner una versión en servicio, si quedó sana: su código arranca y sabe leer la cola que hay en disco, más lo que añada el operador.
+_Avoid_: latido (es la señal periódica), smoke test
+
+**Update fallido**:
+Una versión que no pasa la comprobación de salud: la instalación vuelve sola a la que había, sin tocar la cola, y lo deja registrado.
+_Avoid_: rollback (lo pide el operador), instalación rota
+
+**Reversión**:
+Volver, a petición del operador, a una versión del conjunto permitido.
+_Avoid_: downgrade, rollback a secas
+
+**Conjunto permitido**:
+Las versiones a las que se puede volver: ya instaladas en ese sensor, no vetadas ni fuera de soporte según el documento de confianza vigente, y capaces de leer la cola que hay en disco.
+_Avoid_: versiones anteriores (no todas lo son)
+
+**Esquema de cola**:
+La versión del formato en que el agente guarda la cola en disco. Cada versión del software declara cuál escribe y qué rango sabe leer; un cambio se hace en tres pasos (expandir, leer ambas, contraer) para que la anterior siga siendo destino de reversión.
+_Avoid_: migración (es el cambio, no el formato), versión de base de datos
+
+**Fin de soporte**:
+El último día en que la raíz admite una versión: pasado, no se instala ni se vuelve a ella. Consta en el documento de confianza.
+_Avoid_: EOL, versión retirada, versión vetada (se prohíbe ya, no en una fecha)
+
+**Retirada del sensor**:
+Dar de baja una instalación: se borran el software, la cola y las claves privadas, se conservan su historial y los documentos de confianza que aceptó, y el colector revoca su certificado. Lo no entregado sólo se descarta si se pide.
+_Avoid_: desinstalación, baja, versión retirada
 
 ## Caso
 

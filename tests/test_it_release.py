@@ -71,7 +71,7 @@ class ReleaseTest(unittest.TestCase):
         src = source_tree()
         (src / "it/olvidado.py").write_text("SECRETO = 1\n")      # suelto en el árbol, sin commit
         built = self.build(src)
-        self.assertEqual(self.verify(built), ("0.4.0-rc1", "candidata", 1))
+        self.assertEqual(self.verify(built)[:3], ("0.4.0-rc1", "candidata", 1))
         members = release.read_bundle(built.bundle.read_bytes())
         names = {m.split("/", 1)[1] for m in members}
         self.assertTrue({"it/sensor.py", "it/agent.py", "it/admin.py", "it/verify.py", "it/plugins/banner/banner.py",
@@ -227,7 +227,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_the_release_channel_comes_out_with_every_decision_resolved_and_a_bulletin(self):
         built = self.build(source_tree(resolve_all), version="0.4.0", channel="release")
-        self.assertEqual(self.verify(built), ("0.4.0", "release", 1))
+        self.assertEqual(self.verify(built)[:3], ("0.4.0", "release", 1))
         sbom = json.loads(release.read_bundle(built.bundle.read_bytes())["winnie-it-0.4.0/sbom.spdx.json"])
         self.assertEqual({p["name"]: p["licenseConcluded"] for p in sbom["packages"]}["psycopg"], "LGPL-3.0-only")
 
