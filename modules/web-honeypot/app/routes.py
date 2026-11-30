@@ -269,6 +269,8 @@ def _store(settings: Settings, data: bytes) -> str | None:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())  # «preserved» solo cuando el disco lo confirma
         return None
     except OSError as exc:
         print(f"[upload] no se pudo guardar el fichero: {exc}", file=sys.stderr)

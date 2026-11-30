@@ -41,7 +41,8 @@ una línea, es un fallo. Si OpenSearch rechaza eventos, Vector solo los cuenta e
 herramienta declara desconocida la pérdida de cada fuente. Lo que el productor no llegó a escribir
 (señuelo web: cola llena, error de disco) no pasa por Vector: el señuelo lo declara en
 `web.loss.jsonl` y `check --producer-losses <ruta>/web.loss.jsonl` lo cuenta como diferencia de esa
-fuente; tras una parada no limpia del productor la pérdida es de magnitud desconocida.
+fuente; tras una parada no limpia del productor, o si el registro no está en esa ruta, la pérdida es
+de magnitud desconocida.
 
 ### Identidad de cada ocurrencia
 `event_id` (y el `_id` en OpenSearch) identifica la ocurrencia, no el texto: se deriva del productor,

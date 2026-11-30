@@ -455,6 +455,24 @@ tests:
               assert_eq!(.mitre_tactic, "Persistence")
               assert_eq!(.file.name, "shell.php")
 
+  # W05 corte 3: el estado y el motivo de la subida llegan intactos al documento indexado.
+  - name: web_subida_cortada_conserva_estado_y_motivo
+    inputs:
+      - insert_at: norm_web
+        type: log
+        log_fields:
+          message: |-
+            {"@timestamp":"2026-11-23T10:36:05.000Z","event_id":"11111111-1111-4111-8111-11111111112d","honeypot":"web","service":"http","event_type":"file_upload","src_ip":"103.5.6.12","http":{"method":"POST","path":"/upload","user_agent":"Mozilla/5.0","status":408},"file":{"name":null,"sha256":null,"size":null,"url":null,"disposition":"expired","reason":"read_deadline"}}
+    outputs:
+      - extract_from: final
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.event_type, "file_upload")
+              assert_eq!(.file.disposition, "expired")
+              assert_eq!(.file.reason, "read_deadline")
+              assert!(is_null(.file.sha256))
+
   - name: web_login_es_brute_force
     inputs:
       - insert_at: norm_web

@@ -61,8 +61,8 @@ más `auth{}` o `file{name,sha256,size,url}` según el caso. Ver `samples/web.sa
 * `session_id`: solo existe tras entrar con la credencial débil (cookie `PHPSESSID` válida del panel falso).
 * Las peticiones bloqueadas (429, 413, 408…) también se registran.
 * Un fallo de logging nunca tumba la app (aviso por stderr; si no se puede abrir el fichero, los eventos van a stderr).
-* Lo que no llega a `web.jsonl` (cola llena, error de disco) queda declarado por `event_type` en `web.loss.jsonl`, fuera del glob que lee el pipeline. Una parada no limpia (kill, OOM) se declara al arrancar con `magnitude: "unknown"`. `modules/pipeline/tools/accounting.py check --producer-losses <ruta>/web.loss.jsonl` lo suma a la contabilidad por fuente.
-* Cada subida lleva `file.disposition`: `preserved` (guardada), `observed` (vista con hash, no guardada), `rejected` (tamaño) o `expired` (el body no llegó entero). `file.reason` distingue la política (`quota`, `size`, `body_limit`) del fallo (`store_error`) y del corte (`read_deadline`, `disconnect`).
+* Lo que no llega a `web.jsonl` (cola llena, error de disco) queda declarado por `event_type` en `web.loss.jsonl`, fuera del glob que lee el pipeline, y como `ALERTA` en el log del contenedor. Una parada no limpia (kill, OOM, cierre fallido) deja `web.loss.jsonl.running` y el siguiente arranque la declara con `magnitude: "unknown"`. `modules/pipeline/tools/accounting.py check --producer-losses <ruta>/web.loss.jsonl` lo suma a la contabilidad por fuente.
+* Cada subida lleva `file.disposition`: `preserved` (guardada), `observed` (vista con hash, no guardada), `rejected` (tamaño) o `expired` (el body no llegó entero). `file.reason` distingue la política (`quota`, `size`, `body_limit`) del fallo (`store_error`) y del corte (`read_timeout`, `read_deadline`, `disconnect`).
 * Limitación: peticiones HTTP malformadas que Uvicorn rechaza antes de llegar a la app no generan evento.
 
 ## Variables `.env`

@@ -7,8 +7,9 @@
 - Lo que se pierde (cola llena o error de escritura) se cuenta por event_type y se declara en un registro de pérdidas
   aparte (<nombre>.loss.jsonl, fuera del glob web.jsonl* del pipeline): alerta acumulada como mucho
   1/s y una final al cerrar. Escritas + perdidas declaradas = registradas.
-- Si el proceso anterior murió sin cerrar (kill, OOM), lo que tenía en cola se perdió en cantidad
-  desconocida: al arrancar se declara con magnitude = "unknown" en vez de callarlo.
+- Si el proceso anterior murió sin cerrar (kill, OOM) o su cierre falló, lo que tenía en cola se perdió en
+  cantidad desconocida: queda la marca <registro>.running y el siguiente arranque lo declara con
+  magnitude = "unknown" en vez de callarlo. Cada alerta sale también por stderr (log del contenedor).
 - Si no se puede abrir el fichero (permisos, volumen ausente...) se cae a stderr.
 """
 from __future__ import annotations
@@ -39,7 +40,7 @@ def _utc_now() -> str:
 class _LossLedger:
     """Cuenta los eventos perdidos por motivo y event_type y los declara en un fichero aparte."""
 
-    ALERTS = {"queue_full": "saturation", "write_error": "write_error"}
+    ALERTS = {"queue_full": "saturation", "write_error": "write_error", "serialize_error": "serialize_error"}
 
     def __init__(self, path: str, source: str) -> None:
         self.path = path
@@ -51,40 +52,50 @@ class _LossLedger:
         self._dirty: set[str] = set()
         self._last_write = 0.0
 
+    @property
+    def _running(self) -> str:
+        """Marca de «en marcha»: existe desde open() hasta un close() limpio, sea cual sea el tamaño
+        del registro (bajo presión crece una alerta por segundo)."""
+        return self.path + ".running"
+
     def open(self) -> None:
         """Marca el arranque; si el último arranque no llegó a cerrar, declara pérdida desconocida."""
-        previous = self._last_lifecycle()
         records = []
-        if previous is not None and previous.get("lifecycle") == "start":
+        try:
+            with open(self._running, encoding="utf-8") as fh:
+                previous_start: str | None = fh.read().strip() or None
+            unclean = True
+        except FileNotFoundError:
+            unclean = False
+        except OSError as exc:  # no se puede saber: se declara desconocida antes que callarla
+            _warn(f"no puedo leer {self._running!r} ({exc})")
+            previous_start, unclean = None, True
+        if unclean:
             records.append({
                 "@timestamp": _utc_now(), "alert": "unclean_stop", "reason": "unclean_stop",
                 "source": self.source, "magnitude": "unknown", "lost": None, "lost_by_event_type": None,
-                "previous_start": previous.get("@timestamp"),
+                "previous_start": previous_start,
             })
-        records.append({"@timestamp": _utc_now(), "lifecycle": "start", "source": self.source})
+        start = _utc_now()
+        records.append({"@timestamp": start, "lifecycle": "start", "source": self.source})
         self._append(records)
+        try:
+            with open(self._running, "w", encoding="utf-8") as fh:
+                fh.write(start + "\n")
+        except OSError as exc:
+            _warn(f"no puedo crear {self._running!r} ({exc}): una caída no se detectará")
 
-    def close(self) -> None:
+    def close(self, clean: bool = True) -> None:
+        """clean=False: el cierre falló y pudo quedar algo sin escribir ni contar."""
         with self._lock:
             self._write_locked()
+            complete = clean and not self._dirty  # la última cifra quedó escrita
         self._append([{"@timestamp": _utc_now(), "lifecycle": "stop", "source": self.source}])
-
-    def _last_lifecycle(self) -> dict[str, Any] | None:
-        try:
-            with open(self.path, "rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                fh.seek(max(0, fh.tell() - 65536))
-                tail = fh.read().decode("utf-8", "replace").splitlines()
-        except OSError:
-            return None
-        for line in reversed(tail):
+        if complete:  # si no, el próximo arranque la declara de magnitud desconocida
             try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(record, dict) and "lifecycle" in record:
-                return record
-        return None
+                os.remove(self._running)
+            except OSError:
+                pass
 
     def note(self, reason: str, event_type: str | None) -> None:
         with self._lock:
@@ -103,6 +114,9 @@ class _LossLedger:
         lines = []
         for reason in sorted(self._dirty):
             by_type = self._lost[reason]
+            # También al log del contenedor: un fichero que nadie vigila no es una alerta.
+            _warn(f"ALERTA {self.ALERTS.get(reason, reason)}: {sum(by_type.values())} eventos perdidos "
+                  f"desde el arranque {dict(sorted(by_type.items()))} (detalle en {self.path})")
             lines.append(json.dumps({
                 "@timestamp": _utc_now(),
                 "alert": self.ALERTS.get(reason, reason),
@@ -146,10 +160,11 @@ class _SafeQueueHandler(logging.handlers.QueueHandler):
 
 class _DrainingQueueListener(logging.handlers.QueueListener):
     """Al parar espera hueco para el centinela: con la cola llena, put_nowait fallaría y close()
-    dejaría sin escribir lo encolado y sin declarar lo perdido. El propio hilo vacía la cola."""
+    dejaría sin escribir lo encolado y sin declarar lo perdido. El propio hilo vacía la cola; si ese
+    hilo hubiera muerto, el plazo evita que close() se cuelgue (y lo pendiente queda de magnitud desconocida)."""
 
     def enqueue_sentinel(self) -> None:
-        self.queue.put(self._sentinel)
+        self.queue.put(self._sentinel, timeout=30)
 
 
 class EventLogger:
@@ -202,14 +217,21 @@ class EventLogger:
 
     def log(self, event: dict[str, Any]) -> None:
         """Serializa y encola el evento. No lanza nunca excepciones."""
+        kind = event.get("event_type") if isinstance(event, dict) else None
         try:
             line = json.dumps(event, ensure_ascii=False, separators=(",", ":"), default=str)
-            self._log.info(line, extra={"hp_event_type": event.get("event_type")})
+        except Exception as exc:
+            _warn(f"no se pudo serializar un evento: {exc!r}")
+            self._ledger.note("serialize_error", kind)
+            return
+        try:
+            self._log.info(line, extra={"hp_event_type": kind})
         except Exception as exc:
             _warn(f"no se pudo registrar un evento: {exc!r}")
 
     def close(self) -> None:
         """Vacía la cola pendiente y cierra el fichero."""
+        clean = False
         try:
             if self._listener is not None:
                 self._listener.stop()
@@ -218,7 +240,8 @@ class EventLogger:
                 self._log.removeHandler(handler)
                 handler.close()
             self._target.close()
+            clean = True
         except Exception as exc:  # pragma: no cover
             _warn(f"error al cerrar: {exc!r}")
         finally:
-            self._ledger.close()  # lo perdido se declara aunque el cierre falle
+            self._ledger.close(clean)  # lo perdido se declara aunque el cierre falle

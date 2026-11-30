@@ -118,30 +118,41 @@ def indexed_from_events(path: Path) -> dict[str, int]:
     return counts
 
 
-def producer_losses(path: Path) -> dict[str, dict[str, Any]]:
-    """Pérdidas declaradas por el productor. Cada alerta exacta es acumulada dentro de una vida del
-    proceso (entre dos «start»): se toma la última de cada motivo y se suman las vidas."""
+def producer_losses(*paths: Path) -> dict[str, dict[str, Any]]:
+    """Pérdidas declaradas por el productor, sumadas por fuente entre registros. Cada alerta exacta es
+    acumulada dentro de una vida del proceso (entre dos «start»): se toma la última de cada motivo y
+    se suman las vidas."""
     out: dict[str, dict[str, Any]] = {}
-    life: dict[str, dict[str, int]] = {}
 
-    def close_life() -> None:
-        for src, by_reason in life.items():
-            out.setdefault(src, {"lost": 0, "unknown": False})["lost"] += sum(by_reason.values())
-        life.clear()
+    def source(src: str) -> dict[str, Any]:
+        return out.setdefault(src, {"lost": 0, "unknown": False})
 
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
+    for path in paths:
+        life: dict[str, dict[str, int]] = {}
+
+        def close_life() -> None:
+            for src, by_reason in life.items():
+                source(src)["lost"] += sum(by_reason.values())
+            life.clear()
+
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:  # el productor lo crea al arrancar: sin él no se sabe qué se perdió
+            source(path.name.split(".", 1)[0])["unknown"] = True
             continue
-        r = json.loads(line)
-        src = str(r.get("source", "")).split(".", 1)[0]
-        if r.get("lifecycle") == "start":
-            close_life()
-            out.setdefault(src, {"lost": 0, "unknown": False})
-        elif r.get("magnitude") == "unknown":
-            out.setdefault(src, {"lost": 0, "unknown": False})["unknown"] = True
-        elif r.get("magnitude") == "exact":
-            life.setdefault(src, {})[r["reason"]] = int(r["lost"])
-    close_life()
+        for line in text.splitlines():
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            src = str(r.get("source", "")).split(".", 1)[0]  # web.jsonl -> web
+            if r.get("lifecycle") == "start":
+                close_life()
+                source(src)
+            elif r.get("magnitude") == "unknown":
+                source(src)["unknown"] = True
+            elif r.get("magnitude") == "exact":
+                life.setdefault(src, {})[r["reason"]] = int(r["lost"])
+        close_life()
     return out
 
 
@@ -208,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     t = table(load_metrics(a.metrics), a.sink)
     indexed = indexed_from_events(a.indexed_from) if a.indexed_from else a.indexed
     manifest = json.loads(a.manifest.read_text()) if a.manifest else None
-    losses = {k: v for led in a.producer_losses if led.exists() for k, v in producer_losses(led).items()}
+    losses = producer_losses(*a.producer_losses)
     problems = check(manifest, t, indexed, losses) if a.cmd == "check" else []
     if a.json:
         print(json.dumps({**t, "indexed": indexed, "producer_losses": losses, "problems": problems}, indent=2))

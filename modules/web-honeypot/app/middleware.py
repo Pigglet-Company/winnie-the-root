@@ -159,13 +159,14 @@ class HoneypotMiddleware:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + s.body_read_deadline_s  # plazo absoluto: un goteo lento no lo alarga
             while more:
+                left = deadline - loop.time()
                 try:
-                    wait = min(s.body_read_timeout_s, deadline - loop.time())
-                    if wait <= 0:
+                    if left <= 0:
                         raise asyncio.TimeoutError
-                    message = await asyncio.wait_for(receive(), timeout=wait)
+                    message = await asyncio.wait_for(receive(), timeout=min(s.body_read_timeout_s, left))
                 except asyncio.TimeoutError:
-                    cut_upload("expired", "read_deadline")
+                    # Motivo: el cliente calló (timeout por trozo) o agotó el plazo absoluto.
+                    cut_upload("expired", "read_deadline" if left <= s.body_read_timeout_s else "read_timeout")
                     await early_error(408)
                     return
                 if message["type"] == "http.disconnect":

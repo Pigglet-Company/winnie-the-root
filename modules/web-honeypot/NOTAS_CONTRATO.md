@@ -20,7 +20,7 @@
 3. `session_id` solo se rellena para sesiones del panel falso. En el resto es `null`.
 4. `file.url` es `null` en subidas (en el contrato es la URL de descarga origen). La URL falsa devuelta al atacante no se registra.
    Solo se procesa el **primer** fichero de una subida multi-fichero.
-5. Fichero subido > 2 MB: 413 y evento `file_upload` con `sha256`/`size` = `null`, `disposition: rejected`, `reason: size`. Body > `MAX_BODY_BYTES` (64 KB): 413 con evento `request`. En `/upload` (2 MB + 256 KB) un body demasiado grande, o que no llega entero en `BODY_READ_DEADLINE_S` o antes de la desconexión, es `file_upload` sin nombre ni hash: `rejected`/`body_limit` o `expired`/`read_deadline`/`disconnect`.
+5. Fichero subido > 2 MB: 413 y evento `file_upload` con `sha256`/`size` = `null`, `disposition: rejected`, `reason: size`. Body > `MAX_BODY_BYTES` (64 KB): 413 con evento `request`. En `/upload` (2 MB + 256 KB) un body demasiado grande, o que no llega entero en `BODY_READ_DEADLINE_S` o antes de la desconexión, es `file_upload` sin nombre ni hash: `rejected`/`body_limit` o `expired` con `read_timeout` (el cliente calla), `read_deadline` (plazo absoluto) o `disconnect`.
 6. Si se alcanzan `UPLOAD_MAX_FILES`/`UPLOAD_MAX_TOTAL_BYTES` se finge éxito pero no se guarda: `disposition: observed`, `reason: quota` (el sha256 sigue en el log). Un error al guardar da `observed`/`store_error`; una subida guardada, `preserved` con `reason: null`.
 7. El volumen de subidas es un named volume (`hp-web-uploads`) con permisos `0640`; no se monta `noexec` (los volúmenes nombrados no lo permiten sin driver_opts). `/tmp` sí es tmpfs `noexec`.
 8. `dst_port` es el puerto del socket dentro del contenedor (8080); en producción con 80→8080 seguirá siendo 8080.

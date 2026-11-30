@@ -85,6 +85,18 @@ class AccountingTest(unittest.TestCase):
         self.assertEqual(acc.check(self.manifest, t, self.indexed, losses),
                          ["web: el productor declaró 13 eventos perdidos"])
 
+    def test_two_ledgers_of_the_same_source_add_up(self):
+        # p. ej. dos réplicas o un registro rotado: ninguna pérdida declarada pisa a otra.
+        start = {"lifecycle": "start", "source": "web.jsonl"}
+        sat = {"alert": "saturation", "reason": "queue_full", "source": "web.jsonl", "magnitude": "exact"}
+        a, b = self.ledger(start, {**sat, "lost": 4}), self.ledger(start, {**sat, "lost": 5})
+        self.assertEqual(acc.producer_losses(a, b), {"web": {"lost": 9, "unknown": False}})
+
+    def test_missing_ledger_makes_its_source_loss_unknown(self):
+        # El señuelo lo crea al arrancar: si no está, la ruta es otra o el registro se perdió.
+        missing = Path(tempfile.gettempdir()) / "no-existe-winnie" / "web.loss.jsonl"
+        self.assertEqual(acc.producer_losses(missing), {"web": {"lost": 0, "unknown": True}})
+
     def test_unclean_producer_stop_makes_its_loss_unknown(self):
         led = self.ledger({"lifecycle": "start", "source": "web.jsonl"},
                           {"alert": "unclean_stop", "source": "web.jsonl", "magnitude": "unknown", "lost": None},

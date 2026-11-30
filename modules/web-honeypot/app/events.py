@@ -125,7 +125,7 @@ def build_event(
             # Qué pasó con la subida: preserved | observed | rejected | expired (ver UPLOAD_DISPOSITIONS)
             "disposition": file.get("disposition"),
             # Por qué no se guardó: quota (política) | store_error (fallo) | size | body_limit |
-            # read_deadline | disconnect. null si se guardó.
+            # read_timeout | read_deadline | disconnect. null si se guardó.
             "reason": file.get("reason"),
         }
     return event

@@ -4,8 +4,9 @@ Esta guía es para alguien con pocos conocimientos técnicos que necesita entend
 arrancarlo, saber qué debería ver y qué falta todavía. Los detalles técnicos están en
 [README.md](../README.md), [RUN.md](RUN.md) y las guías de cada módulo.
 
-> **Estado descrito:** `main` en `7d11de5` (W01–W04 y capturas como evidencia integradas), más la PR
-> pendiente de W05 corte 1 (contabilidad exacta por fuente y ejecuciones sintéticas aisladas).
+> **Estado descrito:** `main` en `7d11de5` (W01–W04 y capturas como evidencia integradas), más las PR
+> apiladas de W05 (cortes 1–3: contabilidad exacta por fuente, identidad por ocurrencia, estado de cada
+> subida y pérdida del señuelo web declarada).
 > Actualizado el 30-11-2026.
 > Si este bloque no coincide con el último trabajo cerrado, la guía está desactualizada.
 
@@ -149,6 +150,7 @@ prueba que documenta a propósito una carencia conocida (ver §5).
 | Clasificación de ataques (SQLi, XSS, fuerza bruta…) con mapeo MITRE ATT&CK | Panel, campos `attack_type` y `rule.id` | Verificada con Vector 0.43.1, en local y en CI con Docker (W03): 44 casos, incluidos solapes y controles inocuos, y 6001 eventos de muestra iguales a la versión de referencia |
 | Cada evento dice qué regla y qué versión lo clasificó; el hecho (un login, un comando Redis, una descarga) se guarda aparte de su interpretación ATT&CK | Campos `rule.version`, `rule.id`, `rule.matches` | Verificado (W03); se puede volver a la versión anterior con un comando ([guía](../modules/pipeline/README.md#reglas-versiones-y-vuelta-atrás)) |
 | Cada línea de cada fuente tiene un destino contado: indexada, ignorada a propósito o inválida (cola de errores); si el almacén rechaza eventos, la pérdida por fuente se declara «desconocida» en vez de suponerla | `python3 modules/pipeline/tools/accounting.py table --metrics <métricas de pl-vector>` y `e2e_check.sh` | Verificado con Vector 0.43.1 en local y en CI sobre las 6815 líneas de muestra (W05 corte 1, en PR). El recuento contra OpenSearch real solo lo ejecuta `e2e_check.sh` en un arranque manual |
+| Lo que el señuelo web no llega a escribir (cola llena, error de disco) queda contado en `web.loss.jsonl`, y tras una caída se declara de magnitud desconocida; cada subida dice si se guardó, solo se vio, se rechazó o expiró, y por qué | `accounting.py check --producer-losses <ruta>/web.loss.jsonl`; campo `file.disposition` en Dashboards | Verificado con los tests del módulo web y de `accounting.py` (W05 corte 3, en PR). No probado en un despliegue real bajo presión |
 | Las comprobaciones internas de salud de los señuelos ya no aparecen como «escaneos» | Panel: menos `recon_scan` en un sistema parado | Verificado por pruebas (W03) |
 | Mapa y países del atacante con la base gratuita DB-IP City Lite (hay que citar a DB-IP al mostrar los datos) | `modules/pipeline/scripts/download_geoip.sh` y reiniciar `pl-vector` | Verificado en local y en CI con Docker (W03); sin la base, el resto funciona igual |
 | Un comando Redis aparece como «comando Redis», sin técnica MITRE: el señuelo solo lo imita y no prueba que se ejecutara nada | Panel: tipo `redis_command` | Verificado por pruebas (W03) |
@@ -174,7 +176,7 @@ El contrato completo está en [design.md](design.md). Resumen:
 | **Arranque fiable** | W01 ✔ | Un checkout limpio arranca con un comando, escucha solo en `localhost` por defecto, valida requisitos antes de empezar y `down.sh` informa de errores reales |
 | **Web y reglas** | W02 ✔, W03 ✔ | Pruebas web en verde; clasificador que compila con casos positivos y negativos |
 | **Contención** | W04 ✔ | Cada servicio escribe solo en su sitio, con cuotas; un señuelo comprometido no contamina a los demás |
-| **Contabilidad** | W05 (corte 1 en PR) | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
+| **Contabilidad** | W05 (cortes 1–3 en PR) | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
 | **Entrega académica (TFM)** | W06 | Una segunda persona produce una interacción ficticia, la sigue hasta el panel y explica la clasificación y cualquier hueco |
 | **Piloto en red IT** | H01–H05 | Sensores con identidad propia, consola para el SOC, expedientes verificables offline, instalación y actualización firmadas, piloto con un cliente |
 | **Producto comercial** | Cierre H05 | Versión on-prem soportada que un cliente puede instalar, operar, actualizar y retirar |
