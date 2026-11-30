@@ -9,8 +9,15 @@
 - copies(): confirma la caducidad en cada copia bajo control (almacén, backups, descarga de paquetes) y
   nombra las copias entregadas, que ya no controla el proveedor, con las obligaciones del receptor.
 
+- restore_drill(): restauración de ensayo (H04d) con acta: copia, esquema, registro reaplicado y recibos
+  que verifican con las claves públicas del colector, conservadas aparte de la consola.
+
     python3 it/retention.py expire --dsn …  --receipt-key colector.pem
     python3 it/retention.py copies --dsn …  --tenant T1
+    python3 it/retention.py backup --dsn …  --tenant T1 --client-pub cliente.pub --dir /copias
+    python3 it/retention.py journal --dsn … --tenant T1 --out registro.json      # se guarda junto a la copia
+    python3 it/retention.py restore --dsn … --tenant T1 --backup T1-….wnb --client-key cliente.pem \
+        --journal registro.json --key colector.pub [--key gestion.pub] --operator nombre --record acta.json
 """
 from __future__ import annotations
 
@@ -21,6 +28,7 @@ import json
 import os
 import struct
 import sys
+import time
 import uuid
 import zlib
 from dataclasses import dataclass
@@ -40,7 +48,7 @@ from psycopg import sql
 from agent import rfc3339
 from evidence import RECIPIENT_OBLIGATIONS
 import store
-from store import Store, insert_journal, journal_digest, key_id
+from store import Store, insert_journal, journal_digest, key_id, verify_receipt
 
 DAY = timedelta(days=1)
 BACKUP_TTL = 7 * DAY
@@ -322,8 +330,47 @@ def restore(st: Store, tenant: str, blob: bytes, client: X25519PrivateKey, entri
     except psycopg.Error as err:
         raise RetentionError("restore_failed") from err
     _sweep(st, tenant)
-    return {"backup_id": header["backup_id"], "reapplied": reapplied, "expired": expired,
-            "journal_n": len(entries)}
+    return {"backup_id": header["backup_id"], "backup_created_at": header["created_at"], "console_schema": schema,
+            "reapplied": reapplied, "expired": expired, "journal_n": len(entries)}
+
+
+# -- ensayo de restauración (H04d) -------------------------------------------------------------------
+DRILL_PENDING = ("La copia se restauró con las claves del cliente, custodiadas por el cliente",
+                 "Se ensayó la pérdida del host de la consola (host nuevo, sin acceso al anterior)",
+                 "El cliente firma el acta")
+
+
+def _receipts(st: Store, tenant: str, keys: list[Ed25519PublicKey]) -> dict[str, int]:
+    """Originales cuyo recibo firma una de las claves dadas y nombra su propio evento y bytes."""
+    verified = unverified = 0
+    with st.connect() as c:
+        for eid, raw, raw_sha, receipt in c.execute(
+                "SELECT event_id, raw, raw_sha256, receipt FROM originals WHERE tenant_id=%s", (tenant,)):
+            try:
+                body = json.loads(receipt["body"])
+            except (KeyError, TypeError, ValueError):
+                body = {}
+            ok = (any(verify_receipt(k, receipt) for k in keys) and body.get("event_id") == eid
+                  and body.get("tenant_id") == tenant and body.get("raw_sha256") == raw_sha
+                  == hashlib.sha256(bytes(raw)).hexdigest())
+            verified, unverified = verified + ok, unverified + (not ok)
+    return {"verified": verified, "unverified": unverified}
+
+
+def restore_drill(st: Store, tenant: str, blob: bytes, client: X25519PrivateKey, entries: list[dict[str, Any]],
+                  keys: list[Ed25519PublicKey], operator: str) -> dict[str, Any]:
+    """restore() y el acta del ensayo: lo comprobado por la máquina y lo que queda para personas."""
+    started = time.monotonic()
+    report = restore(st, tenant, blob, client, entries, keys)
+    with st.connect() as c:
+        console = store.console_schema(c)
+    return {"format": "winnie-restore-record/1", "tenant_id": tenant, "operator": operator,
+            "restored_at": rfc3339(st.now()), "duration_s": round(time.monotonic() - started, 3),
+            "backup_id": report["backup_id"], "backup_created_at": report["backup_created_at"],
+            "backup_sha256": hashlib.sha256(blob).hexdigest(),
+            "console_schema": {"backup": report["console_schema"], "console": console},
+            "journal_n": report["journal_n"], "reapplied": report["reapplied"], "expired": report["expired"],
+            "receipts": _receipts(st, tenant, keys), "pending": list(DRILL_PENDING)}
 
 
 # -- copias bajo control ------------------------------------------------------------------------------
@@ -365,19 +412,55 @@ def main(argv: list[str] | None = None) -> int:
     e = sub.add_parser("expire", help="aplica los plazos y anota las lápidas")
     e.add_argument("--receipt-key", required=True, help="clave Ed25519 del colector (firma el registro)")
     cp = sub.add_parser("copies", help="estado de caducidad de cada copia del tenant")
-    cp.add_argument("--tenant", required=True)
-    for p in (e, cp):
+    b = sub.add_parser("backup", help="copia del tenant cifrada con la clave pública X25519 del cliente")
+    b.add_argument("--client-pub", required=True)
+    b.add_argument("--dir", required=True)
+    j = sub.add_parser("journal", help="exporta el registro de borrados para guardarlo junto a la copia")
+    j.add_argument("--out", required=True)
+    r = sub.add_parser("restore", help="restauración de ensayo en una consola vacía, con acta")
+    r.add_argument("--backup", required=True)
+    r.add_argument("--client-key", required=True, help="clave privada X25519 del cliente")
+    r.add_argument("--journal", required=True)
+    r.add_argument("--key", action="append", required=True,
+                   help="clave pública Ed25519 del colector o de la gestión (repetible)")
+    r.add_argument("--operator", required=True)
+    r.add_argument("--record", required=True, help="dónde escribir el acta (JSON)")
+    for p in (cp, b, j, r):
+        p.add_argument("--tenant", required=True)
+    for p in (e, cp, b, j, r):
         p.add_argument("--dsn", required=True)
     a = ap.parse_args(argv)
-    if a.cmd == "expire":
-        key = serialization.load_pem_private_key(Path(a.receipt_key).read_bytes(), None)
-        if not isinstance(key, Ed25519PrivateKey):
-            ap.error("la clave del colector debe ser Ed25519")
-        print(json.dumps(expire(Store(a.dsn, "retention", key)), ensure_ascii=False))
-    else:
-        # copies sólo lee: la clave de firma del Store no se usa.
-        print(json.dumps(copies(Store(a.dsn, "retention", Ed25519PrivateKey.generate()), a.tenant),
-                         ensure_ascii=False, indent=2))
+
+    def load(path: str, private: bool, kind: type) -> Any:
+        data = Path(path).read_bytes()
+        key = (serialization.load_pem_private_key(data, None) if private
+               else serialization.load_pem_public_key(data))
+        if not isinstance(key, kind):
+            ap.error(f"{path}: se esperaba una clave {kind.__name__}")
+        return key
+
+    # Salvo expire, ninguna orden firma con la clave del Store: se usa una efímera.
+    st = (Store(a.dsn, "retention", load(a.receipt_key, True, Ed25519PrivateKey)) if a.cmd == "expire"
+          else Store(a.dsn, "retention", Ed25519PrivateKey.generate()))
+    try:
+        if a.cmd == "expire":
+            out: Any = expire(st)
+        elif a.cmd == "copies":
+            out = copies(st, a.tenant)
+        elif a.cmd == "backup":
+            out = backup(st, a.tenant, load(a.client_pub, False, X25519PublicKey), Path(a.dir))
+        elif a.cmd == "journal":
+            Path(a.out).write_text(json.dumps(journal(st, a.tenant), ensure_ascii=False, indent=2) + "\n")
+            out = {"journal": a.out}
+        else:
+            st.migrate()
+            out = restore_drill(st, a.tenant, Path(a.backup).read_bytes(),
+                                load(a.client_key, True, X25519PrivateKey), json.loads(Path(a.journal).read_text()),
+                                [load(k, False, Ed25519PublicKey) for k in a.key], a.operator)
+            Path(a.record).write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+    except RetentionError as err:
+        sys.exit(f"rechazada: {err}")
+    print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
 
 
