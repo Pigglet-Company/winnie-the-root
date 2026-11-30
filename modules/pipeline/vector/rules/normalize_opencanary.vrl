@@ -20,6 +20,7 @@
 # OpenCanary no devuelve éxito de login (todo es señuelo): auth.success = false.
 # =============================================================================
 raw_line = string!(.message)
+pos = .offset   # offset_key de la fuente; null si no lo hay (p. ej. pruebas unitarias)
 n = object!(parse_json!(raw_line))
 
 lt = int(n.logtype) ?? 0
@@ -77,12 +78,24 @@ if lt == 2000 {
 .event_type = et
 
 if et != "ignore" {
-  ts_str = string(n.utc_time) ?? string(n.local_time) ?? ""
-  ts = parse_timestamp!(ts_str, "%Y-%m-%d %H:%M:%S%.f")
-  ."@timestamp" = format_timestamp!(ts, "%Y-%m-%dT%H:%M:%S%.3fZ")
+  # utc_time es UTC. local_time no dice su zona: no se supone ninguna. Se conserva tal cual con
+  # zona "unknown" y @timestamp pasa a ser el instante de recepción (time_basis = "received").
+  utc = string(n.utc_time) ?? ""
+  if utc != "" {
+    ts = parse_timestamp!(utc, "%Y-%m-%d %H:%M:%S%.f")
+    ."@timestamp" = format_timestamp!(ts, "%Y-%m-%dT%H:%M:%S%.3fZ")
+    .time_basis = "observed"
+  } else {
+    lt = string!(n.local_time)
+    lts = parse_timestamp!(lt, "%Y-%m-%d %H:%M:%S%.f")   # sigue siendo inválida si no es una fecha
+    ."@timestamp" = format_timestamp!(now(), "%Y-%m-%dT%H:%M:%S%.3fZ")
+    .time_basis = "received"
+    .observed = {"local_time": format_timestamp!(lts, "%Y-%m-%dT%H:%M:%S%.3f"), "zone": "unknown"}
+  }
 
-  h = slice!(sha2(raw_line, variant: "SHA-256"), 0, 32)
-  .event_id = slice!(h, 0, 8) + "-" + slice!(h, 8, 12) + "-4" + slice!(h, 13, 16) + "-a" + slice!(h, 17, 20) + "-" + slice!(h, 20, 32)
+  # Posición en el fichero y hash del contenido, por separado: stamp_ingest (vector.yaml) deriva de
+  # ellos el event_id de esta ocurrencia.
+  .ingest = {"offset": pos, "raw_sha256": sha2(raw_line, variant: "SHA-256")}
 
   .honeypot = "opencanary"
   .service = svc

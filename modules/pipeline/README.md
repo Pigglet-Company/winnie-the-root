@@ -39,6 +39,25 @@ acabar indexadas, ignoradas o inválidas. Cada evento indexado lleva `ingest.run
 una tabla por fuente o los compara con un manifiesto (`check`): cualquier diferencia, aunque sea de
 una línea, es un fallo. Si OpenSearch rechaza eventos, Vector solo los cuenta en global y la
 herramienta declara desconocida la pérdida de cada fuente.
+
+### Identidad de cada ocurrencia
+`event_id` (y el `_id` en OpenSearch) identifica la ocurrencia, no el texto: se deriva del productor,
+la ejecución, la posición de la línea en su fichero y el hash del contenido, que se guarda aparte en
+`ingest.raw_sha256`. Releer la misma posición (reinicio, checkpoints perdidos, rotación) sobrescribe
+el mismo documento; dos líneas idénticas en posiciones distintas son dos eventos. Lo comprueba
+`tests/occurrence_identity.sh`. `ingest.adapter` dice qué versión del adaptador escribió cada documento
+e `ingest.provenance` su clase de procedencia (`synthetic` o `live`).
+
+Cada perfil y versión del adaptador escribe en sus propios índices
+(`honeypot-events-<perfil>-legacy2-AAAA.MM.DD`); los paneles leen el alias `honeypot-events`, que
+también incluye los índices anteriores (`honeypot-events-AAAA.MM.DD`, lector N−1). Para volver a la
+versión anterior se sacan del alias los índices de la nueva, sin borrar nada:
+```bash
+POST /_aliases {"actions":[{"remove":{"index":"honeypot-events-*-legacy2-*","alias":"honeypot-events"}}]}
+```
+y se despliega la configuración de Vector anterior. `add` con el mismo patrón la restaura. Los
+índices que se creen después vuelven a entrar en el alias por la plantilla. `e2e_check.sh` (paso 9)
+ensaya la reversión y la restauración.
 Abre <http://localhost:5601/app/dashboards#/view/hp-dashboard> (rango de tiempo: últimos 30 días).
 
 ## 2. Modo con logs reales (A y B escribiendo en sus volúmenes)
@@ -121,7 +140,7 @@ cambia al volver atrás. 1.1.0 → 1.0.0 no cambia ningún recuento por `attack_
 los 177 comandos Redis. Los tests de `vector/tests.yaml` escritos para la versión nueva fallarán con la antigua:
 es lo esperado.
 Los eventos ya indexados no se reclasifican (borra el índice y reinicia con `docker compose down -v` si necesitas
-reprocesar; el `_id` determinista evita duplicados al releer).
+reprocesar; el `_id` por ocurrencia evita duplicados al releer).
 
 ## 7. Exportar datos para el informe
 ```bash

@@ -51,8 +51,21 @@
         "duration_s": { "type": "float" },
         "ingest": {
           "properties": {
-            "run_id":  { "type": "keyword" },
-            "profile": { "type": "keyword" }
+            "run_id":      { "type": "keyword" },
+            "profile":     { "type": "keyword" },
+            "adapter":     { "type": "keyword" },
+            "provenance":  { "type": "keyword" },
+            "identity":    { "type": "keyword" },
+            "offset":      { "type": "long" },
+            "raw_sha256":  { "type": "keyword" },
+            "received_at": { "type": "date" }
+          }
+        },
+        "time_basis": { "type": "keyword" },
+        "observed": {
+          "properties": {
+            "local_time": { "type": "keyword" },
+            "zone":       { "type": "keyword" }
           }
         },
         "raw":        { "type": "object", "enabled": false },

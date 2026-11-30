@@ -19,6 +19,7 @@ sources:
     exclude: ["*.gz"]
     read_from: beginning
     max_line_bytes: 1048576
+    offset_key: offset         # posición de la línea: parte de la identidad de la ocurrencia
 
   src_opencanary:
     type: file
@@ -26,6 +27,7 @@ sources:
     exclude: ["*.gz"]
     read_from: beginning
     max_line_bytes: 1048576
+    offset_key: offset         # posición de la línea: parte de la identidad de la ocurrencia
 
   src_web:
     type: file
@@ -33,6 +35,7 @@ sources:
     exclude: ["*.gz"]
     read_from: beginning
     max_line_bytes: 1048576
+    offset_key: offset         # posición de la línea: parte de la identidad de la ocurrencia
 
   # Contadores propios de Vector por componente: líneas leídas por fuente, inválidas, ignoradas,
   # rechazadas por OpenSearch y eventos en cola. Los publica el sink "accounting" (abajo).
@@ -73,7 +76,7 @@ transforms:
             end
             sessions[sid] = log.service
           else
-            log.service = sessions[sid] or "ssh"
+            log.service = sessions[sid] or "unknown"   -- sin connect visto: no se supone ssh
           end
           if log.event_type == "session_close" and sessions[sid] ~= nil then
             sessions[sid] = nil
@@ -118,9 +121,14 @@ transforms:
     inputs: [norm_web]
     condition: '.event_type != "ignore"'
 
-  # Ejecución y perfil que produjeron el evento (up.sh los fija). Sin ellos, el evento es de una
-  # ejecución en vivo sin identificar: "live" / "unknown", nunca un valor inventado.
-  stamp_run:
+  # Ejecución, perfil e identidad de cada evento.
+  # event_id (occurrence/1) = hash de productor | ejecución | posición en el fichero | hash del
+  # contenido. Dos líneas idénticas en posiciones distintas son dos eventos; releer la misma
+  # posición (checkpoints perdidos, replay) da el mismo event_id y OpenSearch no duplica (_id).
+  # El hash del contenido se guarda aparte (ingest.raw_sha256): no es la identidad.
+  # Si el productor ya asignó un UUID (web), se conserva (ingest.identity = "producer/1").
+  # Sin ejecución identificada: "live" / "unknown", nunca un valor inventado.
+  stamp_ingest:
     type: remap
     inputs: [keep_cowrie, keep_opencanary, keep_web]
     source: |
@@ -128,11 +136,23 @@ transforms:
       .ingest.profile = get_env_var("WINNIE_PROFILE") ?? "unknown"
       if .ingest.run_id == "" { .ingest.run_id = "live" }
       if .ingest.profile == "" { .ingest.profile = "unknown" }
+      .ingest.adapter = "winnie-legacy/2"
+      # Clase de procedencia: sintética o en vivo. La importación histórica no existe aún en este adaptador.
+      .ingest.provenance = if .ingest.profile == "synthetic" { "synthetic" } else { "live" }
+      .ingest.received_at = format_timestamp!(now(), "%Y-%m-%dT%H:%M:%S%.3fZ")
+      if !is_integer(.ingest.offset) { del(.ingest.offset) }   # sin offset_key (p. ej. pruebas unitarias)
+      if .ingest.identity != "producer/1" {
+        pos = if is_integer(.ingest.offset) { to_string!(.ingest.offset) } else { "unknown" }
+        key = join!(["occurrence/1", string!(.honeypot), .ingest.run_id, pos, string!(.ingest.raw_sha256)], "|")
+        h = slice!(sha2(key, variant: "SHA-256"), 0, 32)
+        .event_id = slice!(h, 0, 8) + "-" + slice!(h, 8, 12) + "-4" + slice!(h, 13, 16) + "-a" + slice!(h, 17, 20) + "-" + slice!(h, 20, 32)
+        .ingest.identity = if pos == "unknown" { "occurrence/1-no-offset" } else { "occurrence/1" }
+      }
 
   # attack_type + MITRE (reglas editables en rules/classify.vrl)
   classify:
     type: remap
-    inputs: [stamp_run]
+    inputs: [stamp_ingest]
     file: /etc/vector/rules/classify.vrl
     drop_on_error: true
     reroute_dropped: true
