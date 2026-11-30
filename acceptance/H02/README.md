@@ -11,7 +11,7 @@ Si falla, cortar zona y retirar perfil»). Se construye sobre el camino de [H01]
 | 2 (H02b) | API de gestión separada del buzón: OIDC del IdP, roles → permisos, MFA reciente para escribir, objeto ajeno = inexistente, rastro de cada acción | En PR #28 |
 | 3 (H02c) | Perfil declarativo firmado (Ed25519) desde la web con `If-Match`; deseado, aplicado y error | En PR #29 |
 | 4 (H02d) | Supervisor: un proceso por plugin con límites, cuota que descarta registros y no servicio, reinicio, salud en el latido | En PR #30 |
-| 5 (H02e) | Matriz de conectividad, ACL nftables exterior, sonda, corte; tenant en relaciones; tope de conexiones; monitor de red; correcciones de la revisión de H02 | Este corte |
+| 5 (H02e) | Matriz de conectividad, ACL nftables exterior, sonda, corte; tenant en relaciones; tope de conexiones; monitor de red; correcciones de la revisión de H02 | En PR #31 |
 
 ## Aceptación
 
