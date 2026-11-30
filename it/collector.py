@@ -289,8 +289,10 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.reply(400, {"error": "csr_invalid"}, close=True)
             return
-        self.store.replace_cert(ident["serial"], format(cert.serial_number, "x"), ident["tenant_id"],
-                                ident["sensor_id"], cert.not_valid_after_utc)
+        if not self.store.replace_cert(ident["serial"], format(cert.serial_number, "x"), ident["tenant_id"],
+                                       ident["sensor_id"], cert.not_valid_after_utc):
+            self.reply(403, {"error": "certificate_not_active"}, close=True)
+            return
         log.info("renovación de sensor %s/%s", ident["tenant_id"], ident["sensor_id"])
         self.reply(200, {"cert": cert.public_bytes(serialization.Encoding.PEM).decode()}, close=True)
 

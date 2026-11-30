@@ -139,6 +139,8 @@ def main():
             if s:
                 s.close()
             out["ingress"].append({"from": src, "port": port, "got": got})
+        if mode == "acl":   # lo que ve el monitor de red en la pasarela, fuera del guest
+            out["observed"] = containment.observe(m)
         # Corte: una conexión abierta al buzón deja de entregar en cuanto se aplica.
         got, s = in_ns(sen.pid, connect_from, None, "10.30.0.10", 9443)
         out["cut"] = {"before": got}

@@ -5,6 +5,8 @@ La matriz de conectividad de un sensor dice qué puede salir de su vNIC y qué p
 
   render   la ACL nftables para el hipervisor o la pasarela que enruta la vNIC, nunca para el guest:
            un sensor comprometido tiene root y desharía cualquier regla propia
+  table    el nombre de la tabla del sensor, para `nft list table inet NOMBRE`
+  observe  lectura del monitor de red: contadores de la tabla en la pasarela (--report la envía)
   cut      la misma tabla con todo descartado, conexiones abiertas incluidas (corte de zona)
   checks   lo que la sonda debe ver desde dentro de la VM: buzón abierto; pares, metadatos,
            gestión y terceros bloqueados, en IPv4 e IPv6
@@ -19,8 +21,10 @@ from __future__ import annotations
 
 import argparse
 import errno
+import hashlib
 import ipaddress
 import json
+import os
 import re
 import socket
 import sys
@@ -29,6 +33,7 @@ from typing import Any
 METADATA = [ipaddress.ip_network("169.254.0.0/16"), ipaddress.ip_network("fd00:ec2::254/128")]
 THIRD_PARTIES = ["1.1.1.1", "2606:4700:4700::1111"]
 NAME = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")   # nombre de interfaz Linux; nada que cierre comillas
+IDENT = re.compile(r"^[A-Za-z0-9._-]{1,64}$")   # tenant y sensor, como en la API de gestión
 
 
 def _host(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -54,8 +59,8 @@ def _fam(addr) -> str:
 
 
 def validate(m: dict[str, Any]) -> dict[str, Any]:
-    for key in ("tenant", "sensor", "vnic"):
-        if not isinstance(m.get(key), str) or not NAME.match(m[key]):
+    for key, rx in (("tenant", IDENT), ("sensor", IDENT), ("vnic", NAME)):
+        if not isinstance(m.get(key), str) or not rx.match(m[key]):
             raise ValueError(f"{key} inválido")
     own = [_host(a) for a in m["addresses"]]
     if not own or len({a.version for a in own}) != len(own):
@@ -73,9 +78,15 @@ def validate(m: dict[str, Any]) -> dict[str, Any]:
     return {"own": own, "out": out, "mgmt": mgmt, "decoy": decoy, "sources": sources, "peers": peers}
 
 
+def table_name(m: dict[str, Any]) -> str:
+    """Una tabla por (tenant, sensor). La huella evita que dos parejas distintas compartan nombre y que
+    cargar la ACL de un sensor borre la de otro."""
+    return "winnie_" + hashlib.sha256(f"{m['tenant']}\0{m['sensor']}".encode()).hexdigest()[:16]
+
+
 def render(m: dict[str, Any], cut: bool = False) -> str:
     v = validate(m)
-    table, vnic = f"winnie_{m['tenant']}_{m['sensor']}", m["vnic"]
+    table, vnic = table_name(m), m["vnic"]
     if cut:
         from_sensor = to_sensor = ['counter drop comment "corte"']
     else:
@@ -102,8 +113,40 @@ def render(m: dict[str, Any], cut: bool = False) -> str:
             f"# Sensor {m['tenant']}/{m['sensor']}: aplicar en el hipervisor o la pasarela, nunca en el guest.\n"
             f"table inet {table} {{\n"
             "\tchain forward {\n\t\ttype filter hook forward priority -10; policy accept;\n"
-            f'\t\tiifname "{vnic}" jump from_sensor\n\t\toifname "{vnic}" jump to_sensor\n\t}}\n'
+            f'\t\tiifname "{vnic}" counter jump from_sensor\n\t\toifname "{vnic}" counter jump to_sensor\n\t}}\n'
             + chain("from_sensor", from_sensor) + chain("to_sensor", to_sensor) + "}\n")
+
+
+def observe(m: dict[str, Any]) -> dict[str, Any]:
+    """Lectura del monitor de red: los contadores de la tabla del sensor en la pasarela. Es la fuente
+    de salud que el guest no controla: paquetes que salen y entran por la vNIC y descartes por regla."""
+    import subprocess
+    validate(m)
+    listing = subprocess.run(["nft", "-j", "list", "table", "inet", table_name(m)],
+                             capture_output=True, text=True, check=True).stdout
+    seen: dict[str, Any] = {"from_sensor": 0, "to_sensor": 0, "dropped": {}}
+    for item in json.loads(listing)["nftables"]:
+        rule = item.get("rule")
+        if not rule:
+            continue
+        packets = sum(e["counter"]["packets"] for e in rule["expr"] if isinstance(e, dict) and "counter" in e)
+        target = next((e["jump"]["target"] for e in rule["expr"] if isinstance(e, dict) and "jump" in e), None)
+        if rule["chain"] == "forward" and target in ("from_sensor", "to_sensor"):
+            seen[target] += packets
+        elif "comment" in rule:
+            seen["dropped"][rule["comment"]] = seen["dropped"].get(rule["comment"], 0) + packets
+    return seen
+
+
+def report(url: str, sensor: str, seen: dict[str, Any], token: str, cafile: str | None) -> None:
+    """POST /api/v1/sensors/{sensor}/network con la cuenta de servicio `monitor`."""
+    import ssl
+    import urllib.request
+    req = urllib.request.Request(f"{url.rstrip('/')}/api/v1/sensors/{sensor}/network", method="POST",
+                                 data=json.dumps(seen).encode(),
+                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10, context=ssl.create_default_context(cafile=cafile)):
+        pass
 
 
 def checks(m: dict[str, Any]) -> list[dict[str, Any]]:
@@ -145,14 +188,28 @@ def probe(targets: list[dict[str, Any]], timeout: float = 3.0) -> list[dict[str,
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("action", choices=("render", "cut", "checks", "probe"))
+    ap.add_argument("action", choices=("render", "cut", "table", "observe", "checks", "probe"))
     ap.add_argument("matrix")
     ap.add_argument("--timeout", type=float, default=3.0)
+    ap.add_argument("--report", metavar="URL", help="observe: envía la lectura a la API de gestión "
+                    "(token de la cuenta monitor en WINNIE_MONITOR_TOKEN)")
+    ap.add_argument("--cafile", help="observe --report: CA del certificado de la API de gestión")
     a = ap.parse_args()
     with open(a.matrix, encoding="utf-8") as f:
         m = json.load(f)
     if a.action in ("render", "cut"):
         sys.stdout.write(render(m, cut=a.action == "cut"))
+        return 0
+    if a.action == "table":
+        validate(m)
+        print(table_name(m))
+        return 0
+    if a.action == "observe":
+        seen = observe(m)
+        if a.report:
+            report(a.report, m["sensor"], seen, os.environ["WINNIE_MONITOR_TOKEN"], a.cafile)
+        json.dump(seen, sys.stdout, ensure_ascii=False)
+        print()
         return 0
     if a.action == "checks":
         json.dump(checks(m), sys.stdout, ensure_ascii=False, indent=1)

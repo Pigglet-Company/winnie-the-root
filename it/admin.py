@@ -13,6 +13,7 @@ Cada acción, permitida o denegada, queda en el rastro de administración.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import logging
 import re
@@ -41,7 +42,9 @@ ROLES = {
     "responder": {"fleet.read", "fleet.revoke"},
     "admin": {"fleet.read", "fleet.write"},
     "analyst": {"events.read"},
+    "monitor": {"network.report"},   # cuenta de servicio de la pasarela: informa contadores y nada más
 }
+SERVICE_PERMS = {"network.report"}   # las únicas que no piden sesión multifactor: no son de una persona
 
 
 class Denied(Exception):
@@ -63,13 +66,17 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status: int, obj: Any, headers: dict[str, str] | None = None) -> None:
-        body = json.dumps(obj, default=str).encode()
+        body = b"" if status == 204 else json.dumps(obj, default=str).encode()
         self.send_response(status)
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if self.headers.get("Content-Length", "0") != "0" and not getattr(self, "body_read", False):
+            self.close_connection = True
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -93,12 +100,14 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def need(s: dict[str, Any], perm: str, write: bool = False) -> None:
+        """Toda sesión humana es multifactor; escribir además la exige reciente."""
         if perm not in s["perms"]:
             raise Denied(403, "forbidden")
+        if perm not in SERVICE_PERMS and not MFA_METHODS & set(s["mfa"]["amr"]):
+            raise Denied(403, "mfa_required")
         if write:
             at = s["mfa"]["auth_time"]
-            if not (MFA_METHODS & set(s["mfa"]["amr"]) and isinstance(at, (int, float))
-                    and time.time() - at <= MFA_MAX_AGE_S):
+            if not (isinstance(at, (int, float)) and time.time() - at <= MFA_MAX_AGE_S):
                 raise Denied(403, "mfa_required")
 
     def body(self) -> dict[str, Any]:
@@ -106,7 +115,9 @@ class Handler(BaseHTTPRequestHandler):
         if not length.isdigit() or int(length) > MAX_BODY:
             raise Denied(413, "too_large")
         try:
-            data = json.loads(self.rfile.read(int(length)) or b"{}")
+            raw = self.rfile.read(int(length))
+            self.body_read = True
+            data = json.loads(raw or b"{}")
         except ValueError:
             raise Denied(400, "malformed") from None
         if not isinstance(data, dict):
@@ -128,6 +139,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", re.compile(r"/api/v1/enrolments"), "enrolment.create"),
         ("GET", re.compile(r"/api/v1/alerts"), "alerts.list"),
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/events"), "events.list"),
+        ("POST", re.compile(r"/api/v1/sensors/([^/]+)/network"), "network.report"),
         ("GET", re.compile(r"/api/v1/manifest"), "manifest.get"),
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.get"),
         ("PUT", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.write"),
@@ -135,6 +147,16 @@ class Handler(BaseHTTPRequestHandler):
     ]
 
     def dispatch(self, method: str) -> None:
+        # Un cuerpo que no se llega a leer (petición denegada antes) se quedaría en la conexión y se
+        # interpretaría como la siguiente petición: en ese caso, y con Transfer-Encoding, se cierra.
+        self.body_read = False
+        if "Transfer-Encoding" in self.headers:
+            self.close_connection = True
+            self.reply(411, {"error": "length_required"})
+            return
+        self.route(method)
+
+    def route(self, method: str) -> None:
         path = self.path.split("?", 1)[0]
         for m, rx, op in self.ROUTES:
             match = rx.fullmatch(path)
@@ -151,9 +173,13 @@ class Handler(BaseHTTPRequestHandler):
             headers = rest[0] if rest else {}
         except Denied as d:
             status, obj, headers = d.status, {"error": d.error}, d.headers
+        except Exception:
+            log.exception("fallo en %s", op)   # el detalle queda en el log del servidor, no en la respuesta
+            status, obj, headers = 500, {"error": "internal"}, {}
         if s is not None and op in WRITES:
+            outcome = "allowed" if status < 400 else "failed" if status >= 500 else "denied"
             self.store.record_admin_action(s["tenant"], s["actor"], op, target, s["mfa"],
-                                           "allowed" if status < 400 else "denied", obj.get("error"), *self.refs)
+                                           outcome, obj.get("error"), *self.refs)
         self.reply(status, obj, headers)
 
     def do_GET(self) -> None:
@@ -197,11 +223,28 @@ class Handler(BaseHTTPRequestHandler):
         self.sensor(s, sensor_id)
         return 200, {"events": view.events(self.store, s["tenant"], sensor_id)}
 
+    def network_report(self, s, sensor_id):
+        self.need(s, "network.report")
+        self.sensor(s, sensor_id)
+        seen = self.body()
+        counts = [seen.get("from_sensor"), seen.get("to_sensor")]
+        dropped = seen.get("dropped")
+        if not isinstance(dropped, dict) or len(dropped) > 16:
+            raise Denied(400, "malformed")
+        counts += list(dropped.values())
+        if not all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n < 2**63 for n in counts) or \
+                not all(isinstance(k, str) and 0 < len(k) <= 64 for k in dropped):
+            raise Denied(400, "malformed")
+        self.store.record_network(s["tenant"], sensor_id, s["actor"], seen)
+        return 204, None
 
     # -- perfil declarativo (deseado / aplicado / error) ------------------------------------------
     def manifest_get(self, s, _):
         self.need(s, "fleet.read")
-        return 200, self.manifest
+        if self.profile_key is None:
+            return 200, self.manifest
+        sig = base64.b64encode(self.profile_key.sign(profile.canonical(self.manifest))).decode()
+        return 200, self.manifest, {"Winnie-Signature": sig}
 
     def profile_get(self, s, sensor_id):
         self.need(s, "fleet.read")

@@ -28,6 +28,7 @@ RULE = "it.credential_presented"   # regla del piloto: una presentación de cred
 
 def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+NETWORK_SILENCE_S = 3 * 60   # tres lecturas perdidas del monitor de red, que lee cada minuto
 
 
 def _faltas(seqs: list[int]) -> list[tuple[int, int]]:
@@ -37,6 +38,27 @@ def _faltas(seqs: list[int]) -> list[tuple[int, int]]:
             out.append((expected, s - 1))
         expected = s + 1
     return out
+
+
+def _network(c: Any, tenant: str, sensor: str, now: datetime, limit: float = NETWORK_SILENCE_S) -> dict[str, Any]:
+    """Monitor de red: lo que cuentan los contadores de la pasarela entre las dos últimas lecturas.
+    No depende de lo que declare el guest, así que puede contradecir su latido."""
+    rows = c.execute("""SELECT received_at, from_sensor, to_sensor, dropped FROM network_observations
+                        WHERE tenant_id=%s AND sensor_id=%s ORDER BY id DESC LIMIT 2""", (tenant, sensor)).fetchall()
+    if not rows:
+        return {"state": "sin_fuente"}
+    at, out_, in_, dropped = rows[0]
+    if (now - at).total_seconds() > limit:
+        return {"state": "silencio", "since": at}
+    if len(rows) == 1:
+        return {"state": "primera_lectura", "at": at}
+    _, out0, in0, dropped0 = rows[1]
+
+    def delta(new: int, old: int) -> int:   # contadores reiniciados (ACL recargada): cuenta desde cero
+        return new - old if new >= old else new
+    d_out = delta(out_, out0)
+    return {"state": "trafico" if d_out else "sin_trafico", "at": at, "from_sensor": d_out,
+            "to_sensor": delta(in_, in0), "dropped": {k: delta(v, dropped0.get(k, 0)) for k, v in dropped.items()}}
 
 
 def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -76,7 +98,7 @@ def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[st
                              (now, tenant, s)).fetchone()
             credencial = ("sin_alta" if not cred[2] else "activa" if cred[0] else
                           "caducada" if cred[1] else "revocada")
-            out.append({"sensor_id": s, "credencial": credencial, "latido": latido, "colector": col, "red": {"state": "sin_fuente"},
+            out.append({"sensor_id": s, "credencial": credencial, "latido": latido, "colector": col, "red": _network(c, tenant, s, now),
                         "boots": boots, "lifecycle": lifecycle, "incidents": incidents, "impugnada": incidents > 0,
                         "rejections": rejections})
     return out

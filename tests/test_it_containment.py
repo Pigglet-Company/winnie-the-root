@@ -42,7 +42,7 @@ def nft_accepts(ruleset):
 class RenderTest(unittest.TestCase):
     def test_the_acl_only_lets_the_sensor_reach_approved_destinations(self):
         rules = containment.render(MATRIX)
-        self.assertIn('iifname "vnet7" jump from_sensor', rules)
+        self.assertIn('iifname "vnet7" counter jump from_sensor', rules)
         self.assertIn("ip daddr 10.30.0.10 tcp dport 9443 ct state new accept", rules)
         self.assertIn("ip6 daddr fd30::10 tcp dport 9443 ct state new accept", rules)
         self.assertIn('counter drop comment "salida no aprobada"', rules,
@@ -63,7 +63,7 @@ class RenderTest(unittest.TestCase):
 
     def test_only_listed_management_and_decoy_sources_reach_the_sensor(self):
         rules = containment.render(MATRIX)
-        self.assertIn('oifname "vnet7" jump to_sensor', rules)
+        self.assertIn('oifname "vnet7" counter jump to_sensor', rules)
         self.assertIn("ip saddr 10.30.0.20 tcp dport 22 ct state new accept", rules)
         self.assertIn("ip saddr 10.0.0.0/8 tcp dport 8443 ct state new accept", rules)
         self.assertIn('counter drop comment "entrada no aprobada"', rules)
@@ -80,6 +80,14 @@ class RenderTest(unittest.TestCase):
         for change in bad:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 containment.render(MATRIX | change)
+
+    def test_each_sensor_gets_its_own_table_whatever_its_identifiers(self):
+        a = containment.render(MATRIX | {"tenant": "a_b", "sensor": "c"})
+        b = containment.render(MATRIX | {"tenant": "a", "sensor": "b_c"})
+        name = lambda rules: rules.split("table inet ", 1)[1].split()[0]   # noqa: E731
+        self.assertNotEqual(name(a), name(b), "cargar una no puede borrar la tabla de la otra")
+        rules = containment.render(MATRIX | {"tenant": "piloto-1", "sensor": "sensor-web.zona-norte-0042"})
+        self.assertIn(nft_accepts(rules), (True, None))
 
     def test_the_cut_drops_everything_on_the_vnic_including_open_connections(self):
         rules = containment.render(MATRIX, cut=True)
@@ -127,6 +135,14 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual([(i["from"], i["port"], i["got"]) for i in self.acl["ingress"]],
                          [("10.30.0.20", 22, "open"), ("10.30.0.10", 22, "blocked"),
                           ("10.30.0.10", 8443, "open"), ("192.0.2.50", 8443, "blocked")])
+
+    def test_the_gateway_counts_what_the_sensor_did_whatever_it_reports(self):
+        seen = self.acl["observed"]
+        self.assertGreater(seen["from_sensor"], 0, "el monitor ve tráfico del sensor")
+        self.assertGreater(seen["to_sensor"], 0)
+        self.assertGreater(seen["dropped"]["salida no aprobada"], 0, "pares, metadatos, gestión y terceros")
+        self.assertGreater(seen["dropped"]["entrada no aprobada"], 0)
+        self.assertGreater(seen["dropped"]["suplantación"], 0)
 
     def test_the_cut_stops_an_open_connection_and_new_ones(self):
         self.assertEqual(self.acl["cut"], {"before": "open", "delivered_before": True,

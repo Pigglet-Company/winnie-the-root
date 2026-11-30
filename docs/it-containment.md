@@ -27,8 +27,11 @@ direcciones exactas, sin prefijos ni metadatos, y ningún destino que sea un par
 | Entrada | Lista exacta de gestión (`management`) → sensor | El suyo (p. ej. 22/tcp) | Permitida |
 | Entrada | Resto | Cualquiera | Denegada |
 
-Lo que no está en la matriz se descarta con contador (`nft list table inet winnie_T_S`). Esos contadores
-pertenecen a la clase «infraestructura» ([design.md](design.md), tabla de clases de log).
+Lo que no está en la matriz se descarta con contador (`nft list table inet $(python3 it/containment.py table matriz-S1.json)`).
+El monitor de red los lee en la pasarela y los envía a la gestión, con la cuenta de servicio `monitor` y su token en
+`WINNIE_MONITOR_TOKEN`: `python3 it/containment.py observe matriz-S1.json --report https://gestion:8443 --cafile ca.pem`,
+por ejemplo cada minuto desde cron. Es una fuente que el guest no controla: si el latido dice que todo va bien y
+aquí crecen los descartes, manda esto. Los contadores pertenecen a la clase «infraestructura» ([design.md](design.md), tabla de clases de log).
 
 Requisito de red: la vNIC del sensor es un puerto aislado y enrutado. El sensor tiene una dirección /32
 (o /128) y una ruta por la pasarela, así que todo su tráfico, también hacia un par del mismo segmento,
@@ -41,7 +44,7 @@ python3 it/containment.py render matriz-S1.json > winnie-T1-S1.nft
 nft -c -f winnie-T1-S1.nft && nft -f winnie-T1-S1.nft      # en el hipervisor o la pasarela
 ```
 
-Una tabla `inet` por sensor, enganchada a `forward` por nombre de vNIC. La carga es idempotente: la tabla
+Una tabla `inet` por sensor, `winnie_` más una huella de tenant y sensor (así dos sensores nunca comparten tabla), enganchada a `forward` por nombre de vNIC. La carga es idempotente: la tabla
 se declara, se borra y se vuelve a definir en el mismo `nft -f`.
 
 ## Comprobación desde fuera

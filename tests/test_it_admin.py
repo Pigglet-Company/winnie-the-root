@@ -111,6 +111,18 @@ class AdminApiTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/v1/sensors", token=False)[0], 401)
         self.assertEqual(self.call("GET", "/api/v1/sensors", token=Idp().token())[0], 401)
 
+    def test_a_refused_body_is_never_read_as_the_next_request(self):
+        import socket
+        hidden = b"GET /api/v1/manifest HTTP/1.1\r\nHost: x\r\n\r\n"
+        for extra in ({"Content-Length": str(len(hidden))}, {"Transfer-Encoding": "chunked"}):
+            with self.subTest(extra=extra), socket.create_connection(self.srv.server_address, timeout=5) as s:
+                head = "".join(f"{k}: {v}\r\n" for k, v in extra.items())
+                s.sendall(f"POST /api/v1/sensors/S1/revoke HTTP/1.1\r\nHost: x\r\n{head}\r\n".encode() + hidden)
+                got = b""
+                while chunk := s.recv(4096):
+                    got += chunk
+                self.assertEqual(got.count(b"HTTP/1.1 "), 1, got)
+
     def test_an_operator_sees_only_the_sensors_of_its_tenant(self):
         status, body = self.call("GET", "/api/v1/sensors")
         self.assertEqual(status, 200)
@@ -128,6 +140,13 @@ class AdminApiTest(unittest.TestCase):
     def test_a_role_without_the_permission_is_refused(self):
         self.assertEqual(self.call("GET", "/api/v1/sensors", roles=["analyst"])[0], 403)
         self.assertEqual(self.call("POST", "/api/v1/sensors/S1/revoke", roles=["operator"])[0], 403)
+
+    def test_reading_also_needs_a_multifactor_session(self):
+        self.assertEqual(self.call("GET", "/api/v1/sensors", amr=["pwd"]), (403, {"error": "mfa_required"}))
+        self.assertEqual(self.call("GET", "/api/v1/alerts", roles=["analyst"], amr=["pwd"])[0], 403)
+        stale = int(time.time()) - admin.MFA_MAX_AGE_S - 60
+        self.assertEqual(self.call("GET", "/api/v1/sensors", auth_time=stale)[0], 200,
+                         "leer pide MFA en la sesión; sólo escribir la pide reciente")
 
     def test_revocation_needs_its_own_permission_and_recent_mfa(self):
         stale = int(time.time()) - admin.MFA_MAX_AGE_S - 60
@@ -157,6 +176,44 @@ class AdminApiTest(unittest.TestCase):
                          [("ana", "sensor.revoke", "S1", "allowed"), ("ana", "sensor.revoke", "S1", "denied")])
         self.assertEqual(trail[0]["mfa"]["amr"], ["pwd", "mfa"])
         self.assertEqual(len(self.store.admin_actions("T2")), 1, "cada tenant ve sólo su rastro")
+
+    def test_a_write_that_fails_unexpectedly_is_audited_and_says_nothing_inside(self):
+        def broken(*args):
+            raise RuntimeError("detalle interno que no debe salir")
+        self.store.revoke = broken
+        with self.assertLogs("winnie.it.admin", "ERROR"):   # el detalle va al log del servidor
+            status, body = self.call("POST", "/api/v1/sensors/S1/revoke", roles=["responder"])
+        self.assertEqual((status, body), (500, {"error": "internal"}))
+        trail = self.store.admin_actions("T1")
+        self.assertEqual([(a["operation"], a["outcome"]) for a in trail], [("sensor.revoke", "failed")])
+
+    def test_the_network_monitor_is_a_separate_source_of_health(self):
+        status, _ = self.call("GET", "/api/v1/sensors/S1")
+        self.assertEqual(_["red"], {"state": "sin_fuente"})
+        seen = {"from_sensor": 120, "to_sensor": 80, "dropped": {"salida no aprobada": 3}}
+        monitor = {"roles": ["monitor"], "sub": "pasarela-1", "amr": []}   # cuenta de servicio, sin MFA
+        self.assertEqual(self.call("POST", "/api/v1/sensors/S1/network", body=seen, **monitor)[0], 204)
+        self.assertEqual(self.call("POST", "/api/v1/sensors/S1/network", body=seen | {"from_sensor": 150},
+                                   **monitor)[0], 204)
+        red = self.call("GET", "/api/v1/sensors/S1")[1]["red"]
+        self.assertEqual((red["state"], red["from_sensor"], red["dropped"]), ("trafico", 30, {"salida no aprobada": 0}))
+        import view
+        from datetime import datetime, timedelta, timezone
+        red_at = lambda minutes: view.sensors(self.store, "T1", now=datetime.now(timezone.utc)   # noqa: E731
+                                              + timedelta(minutes=minutes))[0]["red"]["state"]
+        self.assertEqual(red_at(2), "trafico", "una lectura por minuto no es silencio")
+        self.assertEqual(red_at(4), "silencio")
+        self.assertEqual(self.call("GET", "/api/v1/sensors", **monitor)[0], 403, "el monitor sólo informa")
+        self.assertEqual(self.call("POST", "/api/v1/sensors/S1/network", body=seen, roles=["admin"])[0], 403)
+        self.assertEqual(self.call("POST", "/api/v1/sensors/S1/network", body={"from_sensor": -1}, **monitor)[0], 400)
+        self.assertEqual(self.call("GET", "/api/v1/sensors/S1", tenant="T2")[1]["red"], {"state": "sin_fuente"})
+
+    def test_the_gateway_reports_its_reading_with_the_monitor_account(self):
+        import containment
+        token = self.idp.token(roles=["monitor"], sub="pasarela-1", amr=[])
+        containment.report(f"http://127.0.0.1:{self.srv.server_address[1]}", "S1",
+                           {"from_sensor": 5, "to_sensor": 2, "dropped": {}}, token, None)
+        self.assertEqual(self.call("GET", "/api/v1/sensors/S1")[1]["red"]["state"], "primera_lectura")
 
     def test_the_sensor_mailbox_does_not_expose_the_management_api(self):
         srv = collector.serve("127.0.0.1", 0, self.store, self.pki)
