@@ -203,5 +203,17 @@ if tech != null {
 # 6) Campos auxiliares para el sink (no se indexan: _id e índice diario)
 # ----------------------------------------------------------------------------
 .doc_id = .event_id
-ts = parse_timestamp!(."@timestamp", "%+")
-.idx = "honeypot-events-" + format_timestamp!(ts, "%Y.%m.%d")
+# Sin zona conocida (@timestamp = recepción) el índice sale de la fecha local observada: así un
+# replay otro día cae en el mismo índice diario y su _id sobrescribe la misma ocurrencia.
+day = if .time_basis == "received" { slice!(string!(.observed.local_time), 0, 10) } else { "" }
+if day == "" {
+  ts = parse_timestamp!(."@timestamp", "%+")
+  day = format_timestamp!(ts, "%Y-%m-%d")
+}
+# Índice de escritura por perfil y versión del adaptador (honeypot-events-<perfil>-legacy2-AAAA.MM.DD):
+# el alias de lectura honeypot-events los une y revertir una versión es sacar sus índices del alias,
+# sin mezclar datos de perfiles ni de versiones. Los índices anteriores (honeypot-events-AAAA.MM.DD)
+# son los del lector N-1.
+profile = replace(downcase(string(.ingest.profile) ?? "unknown"), r'[^a-z0-9_]', "_")   # nombre de índice válido
+adapter = replace(string(.ingest.adapter) ?? "unknown", "winnie-legacy/", "legacy")
+.idx = "honeypot-events-" + profile + "-" + adapter + "-" + replace(day, "-", ".")

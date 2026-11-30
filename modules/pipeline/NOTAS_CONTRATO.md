@@ -17,8 +17,12 @@ alguna función VRL o de la sintaxis de `extract_from: <transform>.dropped`, aju
 3. **Todo login** (también `cowrie.login.success`) se clasifica `brute_force`; `credential_stuffing` queda
    previsto pero desactivado (requiere agregación temporal).
 4. `connection` → `recon_scan`; `session_close` → `other` (sin MITRE). Los dashboards de attack_type excluyen `other`.
-5. **event_id determinista** para lo nativo (formato UUID v4 derivado del SHA-256 de la línea) → reiniciar
-   Vector o releer ficheros no duplica documentos. Web conserva el UUID de B.
+5. **event_id por ocurrencia** (formato UUID v4): hash de productor, ejecución (`ingest.run_id`), posición de la
+   línea en el fichero (`ingest.offset`) y hash del contenido (`ingest.raw_sha256`, guardado aparte). Releer la
+   misma posición (reinicio, checkpoints perdidos, rotación) da el mismo `_id` y no duplica; dos líneas idénticas
+   en posiciones distintas son dos eventos. Web conserva el UUID de B (`ingest.identity = producer/1`). Sin
+   `cowrie.session.connect` visto, `service = unknown`; OpenCanary sin `utc_time` guarda la hora local en
+   `observed.local_time` con zona `unknown` y usa la hora de recepción (`time_basis = received`).
 6. **Índice diario por fecha del evento** (campo auxiliar `idx`, no indexado), no por hora de ingesta;
    `doc_id` = `event_id` como `_id`.
 7. **OpenCanary**: logtypes asumidos de `opencanary/logger.py` (2000 FTP, 8001 MySQL, 17001 Redis,

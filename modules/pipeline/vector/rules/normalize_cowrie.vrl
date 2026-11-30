@@ -14,6 +14,7 @@
 #         cowrie.session.closed        -> session_close (duration -> duration_s)
 # =============================================================================
 raw_line = string!(.message)
+pos = .offset   # offset_key de la fuente; null si no lo hay (p. ej. pruebas unitarias)
 n = object!(parse_json!(raw_line))
 
 eid = string(n.eventid) ?? ""
@@ -41,10 +42,9 @@ if et != "ignore" {
   ts = parse_timestamp!(string!(n.timestamp), "%+")
   ."@timestamp" = format_timestamp!(ts, "%Y-%m-%dT%H:%M:%S%.3fZ")
 
-  # event_id con forma de UUID v4 pero DETERMINISTA (hash de la línea original):
-  # si Vector relee el fichero, el _id coincide y OpenSearch no duplica.
-  h = slice!(sha2(raw_line, variant: "SHA-256"), 0, 32)
-  .event_id = slice!(h, 0, 8) + "-" + slice!(h, 8, 12) + "-4" + slice!(h, 13, 16) + "-a" + slice!(h, 17, 20) + "-" + slice!(h, 20, 32)
+  # Posición en el fichero y hash del contenido, por separado: stamp_ingest (vector.yaml) deriva de
+  # ellos el event_id de esta ocurrencia.
+  .ingest = {"offset": pos, "raw_sha256": sha2(raw_line, variant: "SHA-256")}
 
   .honeypot = "cowrie"
   .src_ip = string!(n.src_ip)

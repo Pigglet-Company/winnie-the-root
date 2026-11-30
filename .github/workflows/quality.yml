@@ -66,6 +66,8 @@ jobs:
         run: bash modules/pipeline/tests/run_vector_tests.sh
       - name: Classify sample logs against the versioned baseline
         run: bash modules/pipeline/tests/classify_samples.sh
+      - name: Occurrence identity (repeated line, rotation, replay after lost checkpoints)
+        run: bash modules/pipeline/tests/occurrence_identity.sh
       - name: Synthetic run end to end (exact per-source accounting against OpenSearch)
         run: |
           sudo sysctl -w vm.max_map_count=262144
