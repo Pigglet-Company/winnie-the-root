@@ -1,0 +1,213 @@
+"""Agente del sensor IT (H01; diseño §9, «Frontera de persistencia» y «Salud y control»).
+
+Recibe registros ya minimizados del listener, asigna una sola vez event_id (UUID aleatorio),
+boot_id (uno por arranque) y secuencia (creciente dentro del arranque) y guarda los bytes exactos
+del original en una cola SQLite en modo WAL. Esa base debe vivir en un volumen cifrado:
+`on_encrypted_volume()` lo comprueba al arrancar. Reintentar entrega los mismos bytes: nunca se
+recodifican.
+
+Límites heredados de V2, medidos aquí como valores iniciales de ensayo, no SLO: 64 KiB por ítem,
+100 ítems y 1 MiB por lote, cola de 256 MiB, latido cada 10 s. Con la cola llena se cuenta la
+pérdida y se reserva espacio para una incidencia; si ni el contador se puede escribir, la pérdida
+pasa a magnitud desconocida.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import contract
+
+MAX_ITEM = 64 * 1024
+MAX_ITEMS = 100
+MAX_BATCH_BYTES = 1024 * 1024
+MAX_QUEUE_BYTES = 256 * 1024 * 1024
+HEARTBEAT_S = 10
+PRODUCER = {"producer": "it-http-listener", "version": "1.0.0", "build": "dev", "config_ref": "it-minimo-v1"}
+COUNTERS = ("produced", "acked", "rejected", "conflict", "lost", "discarded")
+UNKNOWN_CLOCK = {"state": "unknown", "offset_ms": None, "uncertainty_ms": None, "source": None}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS boots (boot_id TEXT PRIMARY KEY, started_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS queue (
+  pk INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT UNIQUE NOT NULL,
+  envelope TEXT NOT NULL,
+  raw BLOB NOT NULL,
+  size INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',   -- queued | rejected | conflict
+  reason TEXT
+);
+"""
+
+
+def rfc3339(t: datetime) -> str:
+    t = t.astimezone(timezone.utc)
+    return t.strftime("%Y-%m-%dT%H:%M:%S") + (f".{t.microsecond:06d}" if t.microsecond else "") + "Z"
+
+
+class Agent:
+    def __init__(self, path: str, tenant_id: str, sensor_id: str,
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 clock_info: Callable[[], dict[str, Any]] = lambda: dict(UNKNOWN_CLOCK),
+                 max_queue_bytes: int = MAX_QUEUE_BYTES, producer: Optional[dict[str, str]] = None):
+        self.tenant_id, self.sensor_id = tenant_id, sensor_id
+        self.now, self.clock_info = now, clock_info
+        self.max_queue_bytes = max_queue_bytes
+        self.reserve = min(64 * 1024, max_queue_bytes // 4)   # hueco para la incidencia de cola llena
+        self.producer = producer or PRODUCER
+        self.lock = threading.Lock()
+        self.loss_unknown = False
+        self.full = False
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.executescript(_SCHEMA)
+        self.boot_id = str(uuid.uuid4())
+        self.seq = 0
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("INSERT INTO boots VALUES (?, ?)", (self.boot_id, rfc3339(self.now())))
+            self.db.executemany("INSERT OR IGNORE INTO counters VALUES (?, 0)", [(c,) for c in COUNTERS])
+
+    # -- escritura ---------------------------------------------------------------------------
+    def emit(self, kind: str, data: dict[str, Any], session_id: Optional[str],
+             parent_event_id: Optional[str] = None) -> Optional[str]:
+        """Encola un registro minimizado. Devuelve su event_id, o None si se perdió o descartó."""
+        raw = contract.original(kind, data)
+        with self.lock:
+            self.seq += 1
+            env = {"schema_version": contract.SCHEMA_VERSION, "event_id": str(uuid.uuid4()),
+                   "tenant_id": self.tenant_id, "sensor_id": self.sensor_id, "boot_id": self.boot_id,
+                   "sequence": self.seq, "session_id": session_id, "parent_event_id": parent_event_id,
+                   "kind": kind, "observed_at": rfc3339(self.now()), "clock": self.clock_info(),
+                   "provenance": dict(self.producer), "raw_sha256": hashlib.sha256(raw).hexdigest()}
+            try:
+                return self._store(env, raw)
+            except sqlite3.Error:
+                self.loss_unknown = True   # ni siquiera el contador: magnitud desconocida
+                return None
+
+    def _store(self, env: dict[str, Any], raw: bytes) -> Optional[str]:
+        envelope = json.dumps(env, separators=(",", ":"))
+        size = len(envelope) + len(raw)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._bump("produced")
+            if len(raw) > MAX_ITEM:
+                self._bump("discarded")
+                return None
+            used = self._queued_bytes()
+            if used + size > self.max_queue_bytes - self.reserve:
+                self._bump("lost")
+                if not self.full:
+                    self.full = True
+                    self._insert_incident(used)
+                return None
+            self.full = False
+            self.db.execute("INSERT INTO queue (event_id, envelope, raw, size) VALUES (?, ?, ?, ?)",
+                            (env["event_id"], envelope, raw, size))
+            return env["event_id"]
+
+    def _insert_incident(self, used: int) -> None:
+        """Incidencia de cola llena en el espacio reservado (misma transacción que la pérdida)."""
+        self.seq += 1
+        raw = contract.original("sensor.lifecycle", {"event": "queue_full", "queued_bytes": used,
+                                                     "limit_bytes": self.max_queue_bytes})
+        env = {"schema_version": contract.SCHEMA_VERSION, "event_id": str(uuid.uuid4()),
+               "tenant_id": self.tenant_id, "sensor_id": self.sensor_id, "boot_id": self.boot_id,
+               "sequence": self.seq, "session_id": None, "parent_event_id": None,
+               "kind": "sensor.lifecycle", "observed_at": rfc3339(self.now()), "clock": self.clock_info(),
+               "provenance": dict(self.producer), "raw_sha256": hashlib.sha256(raw).hexdigest()}
+        envelope = json.dumps(env, separators=(",", ":"))
+        self.db.execute("INSERT INTO queue (event_id, envelope, raw, size) VALUES (?, ?, ?, ?)",
+                        (env["event_id"], envelope, raw, len(envelope) + len(raw)))
+
+    def heartbeat(self) -> Optional[str]:
+        s = self.state()
+        return self.emit("sensor.heartbeat", {"period_s": HEARTBEAT_S, **{k: s[k] for k in (
+            *COUNTERS, "queued", "queued_bytes", "lost_unknown")}}, None)
+
+    def start_heartbeat(self) -> threading.Event:
+        stop = threading.Event()
+
+        def loop() -> None:
+            while not stop.wait(HEARTBEAT_S):
+                self.heartbeat()
+        threading.Thread(target=loop, daemon=True, name="heartbeat").start()
+        return stop
+
+    # -- envío -------------------------------------------------------------------------------
+    def batch(self, max_items: int = MAX_ITEMS, max_bytes: int = MAX_BATCH_BYTES) -> list[dict[str, Any]]:
+        """Siguiente lote pendiente, en orden de encolado, con los bytes originales en base64."""
+        out, total = [], 0
+        with self.lock:
+            rows = self.db.execute("SELECT envelope, raw FROM queue WHERE status='queued' ORDER BY pk LIMIT ?",
+                                   (max_items,)).fetchall()
+        for envelope, raw in rows:
+            item = json.loads(envelope) | {"raw": base64.b64encode(raw).decode()}
+            n = len(json.dumps(item, separators=(",", ":")))
+            if out and total + n > max_bytes:
+                break
+            out.append(item)
+            total += n
+        return out
+
+    def settle(self, results: list[dict[str, Any]]) -> None:
+        """Aplica el resultado por ítem del colector: accepted/duplicate liberan el ítem con su recibo,
+        rejected y conflict lo apartan con su motivo, retry lo deja en cola."""
+        with self.lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for r in results:
+                res, eid = r.get("result"), r.get("event_id")
+                if res in ("accepted", "duplicate"):
+                    if self.db.execute("DELETE FROM queue WHERE event_id=? AND status='queued'", (eid,)).rowcount:
+                        self._bump("acked")
+                elif res in ("rejected", "conflict"):
+                    if self.db.execute("UPDATE queue SET status=?, reason=? WHERE event_id=? AND status='queued'",
+                                       (res, str(r.get("reason", ""))[:64], eid)).rowcount:
+                        self._bump(res)
+
+    # -- estado ------------------------------------------------------------------------------
+    def state(self) -> dict[str, Any]:
+        with self.lock:
+            c = dict(self.db.execute("SELECT name, value FROM counters"))
+            queued = self.db.execute("SELECT count(*) FROM queue WHERE status='queued'").fetchone()[0]
+            used = self._queued_bytes()
+        return {**c, "queued": queued, "queued_bytes": used, "lost_unknown": self.loss_unknown,
+                "boot_id": self.boot_id, "sequence": self.seq}
+
+    def _bump(self, name: str) -> None:
+        self.db.execute("UPDATE counters SET value = value + 1 WHERE name=?", (name,))
+
+    def _queued_bytes(self) -> int:
+        return self.db.execute("SELECT coalesce(sum(size), 0) FROM queue WHERE status='queued'").fetchone()[0]
+
+
+def on_encrypted_volume(path: str, proc: str = "/proc/self/mountinfo", sys_block: str = "/sys/block") -> bool:
+    """True si el directorio de la cola está en un dispositivo dm-crypt (LUKS)."""
+    target = os.path.realpath(path)
+    best, dev = "", None
+    for line in Path(proc).read_text().splitlines():
+        f = line.split()
+        mnt, major_minor = f[4], f[2]
+        if (target == mnt or target.startswith(mnt.rstrip("/") + "/")) and len(mnt) >= len(best):
+            best, dev = mnt, major_minor
+    if dev is None:
+        return False
+    for blk in Path(sys_block).glob("dm-*"):
+        try:
+            if (blk / "dev").read_text().strip() == dev:
+                return (blk / "dm" / "uuid").read_text().startswith("CRYPT-")
+        except OSError:
+            continue
+    return False

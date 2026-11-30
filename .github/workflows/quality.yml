@@ -23,7 +23,7 @@ jobs:
       - name: Install checks and web test dependencies
         run: python -m pip install ruff==0.11.13 -r modules/web-honeypot/requirements-dev.txt
       - name: Lint Python
-        run: ruff check modules tests
+        run: ruff check modules tests it
       - name: Check shell syntax
         run: |
           while IFS= read -r -d '' script; do
