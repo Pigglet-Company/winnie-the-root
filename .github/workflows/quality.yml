@@ -19,9 +19,11 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: modules/web-honeypot/requirements*.txt
+          cache-dependency-path: |
+            modules/web-honeypot/requirements*.txt
+            it/requirements.txt
       - name: Install checks and web test dependencies
-        run: python -m pip install ruff==0.11.13 -r modules/web-honeypot/requirements-dev.txt
+        run: python -m pip install ruff==0.11.13 -r modules/web-honeypot/requirements-dev.txt -r it/requirements.txt
       - name: Lint Python
         run: ruff check modules tests it
       - name: Check shell syntax

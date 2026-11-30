@@ -17,5 +17,8 @@ python3 it/listener.py --host 0.0.0.0 --port 8443 --cert c.pem --key k.pem \
 
 Pruebas: `python3 -m unittest tests.test_it_contract tests.test_it_listener tests.test_it_agent`.
 
-Pendiente en H01: colector mTLS con alta inicial, transacción PostgreSQL por registro y recibos;
+Colector (`collector.py`, `store.py`, `enroll.py`; dependencias en `requirements.txt`): alta con token de un uso y huella,
+certificado de 7 días, revocación inmediata, una transacción PostgreSQL por registro y recibo Ed25519.
+
+Pendiente en H01:
 vista mínima de evento, recibo, cola, latido y reloj; aceptación de extremo a extremo.

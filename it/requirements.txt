@@ -1,0 +1,3 @@
+# Colector del piloto IT (H01). El listener y el agente sólo usan la biblioteca estándar.
+psycopg[binary]==3.3.9
+cryptography==50.0.2

@@ -21,6 +21,12 @@ KINDS = frozenset({
 })
 INTERACTION = frozenset({"network.connection.start", "network.connection.end", "protocol.request",
                          "protocol.response", "auth.result"})
+# Inventario de campos que escribe el agente. received_at, recibo y política los pone el colector.
+WRITER_FIELDS = frozenset({"schema_version", "event_id", "tenant_id", "sensor_id", "boot_id", "sequence",
+                           "session_id", "parent_event_id", "kind", "observed_at", "observed_at_reason",
+                           "clock", "provenance", "raw", "raw_sha256"})
+CLOCK_FIELDS = frozenset({"state", "offset_ms", "uncertainty_ms", "source"})
+PROVENANCE_FIELDS = frozenset({"producer", "version", "build", "config_ref"})
 _RFC3339_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -45,10 +51,16 @@ def problems(ev: dict[str, Any]) -> list[str]:
     if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
         out.append("sequence: debe ser entero positivo")
     kind = ev.get("kind")
+    if not isinstance(kind, str):
+        kind = None
     if kind not in KINDS:
         out.append("kind: fuera del catálogo")
-    if kind in INTERACTION and not _id_ok(ev.get("session_id")):
-        out.append("session_id: obligatorio en eventos de interacción")
+    sid = ev.get("session_id")
+    if (kind in INTERACTION or sid is not None) and not _id_ok(sid):
+        out.append("session_id: obligatorio en interacción; si existe, ID acotado")
+    pid = ev.get("parent_event_id")
+    if pid is not None and not _id_ok(pid):
+        out.append("parent_event_id: ID acotado o null")
     obs = ev.get("observed_at")
     if obs is None:
         if not ev.get("observed_at_reason"):
@@ -60,8 +72,32 @@ def problems(ev: dict[str, Any]) -> list[str]:
         out.append("received_at: no es RFC 3339 UTC")
     if not (isinstance(ev.get("raw_sha256"), str) and _SHA256.match(ev["raw_sha256"])):
         out.append("raw_sha256: no es SHA-256 hex de 64 dígitos")
-    clock = ev.get("clock") or {}
-    unc = clock.get("uncertainty_ms")
-    if unc is not None and (not isinstance(unc, int) or unc < 0):
-        out.append("clock.uncertainty_ms: negativa")
+    clock = ev.get("clock")
+    if not isinstance(clock, dict):
+        out.append("clock: debe ser objeto")
+    else:
+        for f in ("offset_ms", "uncertainty_ms"):
+            v = clock.get(f)
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool)):
+                out.append(f"clock.{f}: entero o null")
+        if isinstance(clock.get("uncertainty_ms"), int) and clock["uncertainty_ms"] < 0:
+            out.append("clock.uncertainty_ms: negativa")
     return out
+
+
+def writer_problems(item: Any) -> list[str]:
+    """problems() más el inventario cerrado del ítem que envía el agente al colector."""
+    if not isinstance(item, dict):
+        return ["item: debe ser objeto"]
+    out = [f"{k}: campo fuera del inventario" for k in sorted(set(item) - WRITER_FIELDS)]
+    for name, allowed in (("clock", CLOCK_FIELDS), ("provenance", PROVENANCE_FIELDS)):
+        v = item.get(name)
+        if not isinstance(v, dict):
+            out.append(f"{name}: debe ser objeto")
+            continue
+        out += [f"{name}.{k}: campo fuera del inventario" for k in sorted(set(v) - allowed)]
+        out += [f"{name}.{k}: texto acotado o null" for k, x in v.items()
+                if k in allowed and isinstance(x, str) and len(x) > MAX_ID]
+    if not isinstance(item.get("raw"), str):
+        out.append("raw: base64 obligatorio")
+    return out + [p for p in problems(item) if not p.startswith("received_at")]

@@ -162,6 +162,15 @@ class Agent:
             total += n
         return out
 
+    def deliver(self, post: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        """Envía el siguiente lote y aplica el resultado por ítem. Un fallo de transporte deja la cola igual."""
+        items = self.batch()
+        if not items:
+            return []
+        results = post(items)
+        self.settle(results)
+        return results
+
     def settle(self, results: list[dict[str, Any]]) -> None:
         """Aplica el resultado por ítem del colector: accepted/duplicate liberan el ítem con su recibo,
         rejected y conflict lo apartan con su motivo, retry lo deja en cola."""
