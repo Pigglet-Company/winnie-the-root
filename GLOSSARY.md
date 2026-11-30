@@ -72,3 +72,7 @@ _Avoid_: origen, tipo de dato
 **Adaptador**:
 La versión de la traducción de un registro nativo al evento común. Cada evento dice qué adaptador lo produjo.
 _Avoid_: parser, versión del pipeline
+
+**Campo autorizado**:
+Un campo que la política deja salir del sistema en el export para el informe. Las contraseñas probadas nunca lo son: son evidencia.
+_Avoid_: campo público, columna exportable

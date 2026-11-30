@@ -92,7 +92,8 @@ DB-IP publica una edición al mes: vuelve a ejecutar el script para actualizarla
 ## 5. Dashboards
 `dashboards/honeypot.ndjson` se genera con `python3 tools/build_dashboards.py`. Contiene: eventos totales,
 serie por hora y por día, top `attack_type`, técnicas y tácticas MITRE, top IPs, mapa, países, usuarios,
-contraseñas, comandos, paths y payloads web, tabla de sesiones y búsqueda guardada de detalle (drill-down:
+contraseñas, comandos, paths y payloads web (los de contraseñas, comandos y payloads separan cada
+valor por clase de procedencia, `synthetic` o `live`), tabla de sesiones y búsqueda guardada de detalle (drill-down:
 clic en un valor → filtro). Filtros: selector de fechas, y controles de servicio, honeypot, tipo de ataque e IP.
 Si algún panel pide campos, refresca el index pattern (Dashboards Management → Index patterns).
 
@@ -151,7 +152,10 @@ reprocesar; el `_id` por ocurrencia evita duplicados al releer).
 python3 tools/export_events.py --format csv --since 7d --out export-7d.csv
 python3 tools/export_events.py --format ndjson --query 'attack_type:sqli' --out export-sqli.ndjson
 ```
-También: en cualquier tabla de Dashboards, *Inspect → Download CSV*.
+Solo salen los campos autorizados, también en NDJSON: nunca las contraseñas probadas; cada fila dice
+su clase de procedencia (`ingest.provenance`) y, en CSV, comandos y payloads salen como texto inerte
+([runbook](../../docs/RUN.md#export-para-el-informe)). *Inspect → Download CSV* en Dashboards no
+aplica ese filtro: no lo uses para el informe.
 
 ## Verificación rápida
 ```bash

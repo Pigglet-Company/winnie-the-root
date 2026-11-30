@@ -76,6 +76,40 @@ crea así `init.sh`); si se crearon con una versión anterior, te dice cómo bor
 anterior `honeylogs`: si vienes de esa versión, migra con `./scripts/migrate_honeylogs.sh`
 ([contención del laboratorio](lab-containment.md#migración-desde-honeylogs)).
 
+## Release académica
+
+La release del TFM es una revisión de git (`git rev-parse HEAD`) más las imágenes que arranca. Toda
+imagen de terceros (Compose y scripts de operación) y toda imagen base de los Dockerfiles va fijada
+por digest (`imagen:versión@sha256:…`): la misma revisión arranca los mismos bytes en otra máquina.
+`hp-web` y `ssh-honeypot/opencanary` se construyen aquí desde esas bases fijadas.
+`tests/test_release.py` falla si alguna referencia pierde su digest. Para actualizar una imagen,
+cambia versión y digest juntos y anota el motivo en el commit.
+
+## Permisos efectivos y retención local
+
+| Qué | Quién lo lee / escribe | Retención local |
+|---|---|---|
+| Logs nativos de los señuelos (`honeylogs-<fuente>`) | Escribe solo su productor (UID propio, modo `2750`); Vector lee en solo lectura | Hasta `down.sh … --purge` |
+| Capturas como evidencia (contraseñas, TTY, descargas, subidas) | Solo el productor; `scripts/evidence.py` las lee montadas en solo lectura | 90 días (`EVIDENCE_TTL_DAYS`); `evidence.py retention --apply` borra y registra cada borrado; un bloqueo por caso (`holds.txt`) lo impide |
+| Eventos indexados (OpenSearch) | Red interna del pipeline; Dashboards solo en 127.0.0.1:5601 | 30 días por índice (`RETENTION_DAYS`, política ISM) |
+| Export para el informe | Quien lo ejecuta, en el fichero que elija | Lo decide quien lo recibe; no contiene contraseñas |
+
+Detalle de UIDs, montajes, cuotas y salida a red: [contención del laboratorio](lab-containment.md).
+El diseño propone plazos más cortos para datos reales (7 días caso técnico, 30 operación, 90
+custodia; diseño V2, «Custodia y privacidad»); sin aprobación del responsable se opera solo con
+sintéticos.
+
+## Export para el informe
+
+```bash
+python3 modules/pipeline/tools/export_events.py --format csv --since 7d --out export-7d.csv
+```
+Sale solo la lista de campos autorizados (`COLUMNS` en el script), también en NDJSON. Las contraseñas
+probadas no salen nunca. Cada fila lleva `ingest.provenance` (`synthetic` o `live`) y
+`ingest.run_id`. En CSV, un comando o payload que empiece por `= + - @` lleva delante un apóstrofo
+para que la hoja de cálculo lo trate como texto. En Dashboards, los paneles de contraseñas, comandos
+y payloads separan cada valor por clase de procedencia: un dato sintético se ve marcado como `synthetic`.
+
 ## Avisos importantes
 
 - **No lo expongas a Internet tal cual.** El perfil `prod` usa certificados de demo y `admin` para

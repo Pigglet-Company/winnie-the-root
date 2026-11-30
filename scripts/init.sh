@@ -15,7 +15,7 @@ NET="$SHARED_NET"
 SUBNET="$SHARED_SUBNET"
 IP_RANGE="172.30.0.128/25"      # auto-asignación lejos de las IPs fijas (.10/.11)
 ICC_OPT="com.docker.network.bridge.enable_icc"
-BUSYBOX="${BUSYBOX_IMAGE:-busybox:1.36.1}"
+BUSYBOX="${BUSYBOX_IMAGE:-busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
