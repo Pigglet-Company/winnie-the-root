@@ -1,4 +1,6 @@
 """Vista mínima del piloto IT (H01; diseño §9 «Salud y control», «Tiempo y orden», «Evento tardío»)."""
+import base64
+import hashlib
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -72,7 +74,7 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(s["colector"]["state"], "activo")
         self.assertEqual(s["colector"]["huecos"], [(last, self.cc.t)])
 
-    def test_restart_shows_a_new_boot_and_declared_loss_shows_as_a_sequence_gap(self):
+    def test_restart_shows_a_new_boot_and_declared_loss_shows_as_a_sequence_falta(self):
         a = self.agent()
         a.emit("auth.result", AUTH, "A")
         a.emit("auth.result", AUTH, "A")
@@ -85,8 +87,8 @@ class ViewTest(unittest.TestCase):
         self.push(b)
         (s,) = view.sensors(self.st, "T1", now=self.cc.t)
         self.assertEqual(len(s["boots"]), 2)
-        self.assertEqual(s["boots"][0]["gaps"], [(1, 1)])
-        self.assertEqual(s["boots"][1]["gaps"], [])
+        self.assertEqual(s["boots"][0]["faltas"], [(1, 1)])
+        self.assertEqual(s["boots"][1]["faltas"], [])
 
     def test_shifted_clock_keeps_original_time_and_shows_apparent_skew(self):
         a = self.agent()
@@ -110,6 +112,30 @@ class ViewTest(unittest.TestCase):
         self.st.ingest(ID, [first])
         ev = {e["sequence"]: e for e in view.events(self.st, "T1", "S1")}
         self.assertEqual((ev[1]["late"], ev[2]["late"]), (True, False))
+
+    def test_only_a_credential_presentation_opens_an_alert_citing_its_evidence(self):
+        a = self.agent()
+        a.emit("protocol.request", {"class": "read", "credential": "absent", "outcome": "challenged",
+                                    "status": 401, "profile": "it-minimo"}, "A")
+        req = a.emit("protocol.request", {"class": "read", "credential": "present", "outcome": "challenged",
+                                          "status": 401, "profile": "it-minimo"}, "B")
+        auth = a.emit("auth.result", AUTH, "B", req)
+        self.push(a)
+        (al,) = view.alerts(self.st, "T1")
+        self.assertEqual((al["rule"], al["sensor_id"], al["session_id"]), (view.RULE, "S1", "B"))
+        self.assertEqual(al["evidence"], [auth, req])
+        self.assertTrue(al["receipt_id"])
+
+    def test_a_conflict_impugns_its_source(self):
+        a = self.agent()
+        a.emit("auth.result", AUTH, "A")
+        (item,) = a.batch()
+        self.st.ingest(ID, [item])
+        self.assertFalse(view.sensors(self.st, "T1", now=self.cc.t)[0]["impugnada"])
+        raw = b'{"kind":"auth.result","method":"basic","outcome":"success","status":200}'
+        forged = item | {"raw": base64.b64encode(raw).decode(), "raw_sha256": hashlib.sha256(raw).hexdigest()}
+        self.assertEqual(self.st.ingest(ID, [forged])[0]["result"], "conflict")
+        self.assertTrue(view.sensors(self.st, "T1", now=self.cc.t)[0]["impugnada"])
 
     def test_queue_state_comes_from_the_last_heartbeat(self):
         a = agent_mod.Agent(self.q, tenant_id="T1", sensor_id="S1", now=self.sc, max_queue_bytes=4000)

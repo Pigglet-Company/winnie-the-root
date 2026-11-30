@@ -12,6 +12,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,7 @@ from psycopg.types.json import Jsonb
 import contract
 from agent import MAX_ITEM, rfc3339
 
+log = logging.getLogger("winnie.it.store")
 POLICY = {"sensitivity": "restricted", "purpose": "incident-triage", "policy": "IT-7d-v1"}
 TTL = timedelta(days=7)   # valor del fixture IT; el responsable aprueba el real (diseño, «Custodia y privacidad»)
 
@@ -133,6 +135,9 @@ class Store:
                            received, receipt_id, Jsonb(receipt)))
         except psycopg.errors.UniqueViolation:
             return self._existing(c, ident, item)
+        except psycopg.Error as e:   # fallo transitorio de este ítem: no hay recibo, el agente reintenta
+            log.warning("ingesta: reintento pedido para un ítem (%s)", type(e).__name__)
+            return {"event_id": eid, "result": "retry"}
         return {"event_id": eid, "result": "accepted", "receipt_id": receipt_id,
                 "received_at": envelope["received_at"]}
 
@@ -155,12 +160,16 @@ class Store:
 
     def _existing(self, c: psycopg.Connection, ident: dict[str, str], item: dict[str, Any]) -> dict[str, Any]:
         eid = item["event_id"]
-        row = c.execute("""SELECT raw_sha256, boot_id, sequence, receipt_id, received_at FROM originals
+        row = c.execute("""SELECT raw_sha256, boot_id, sequence, receipt_id, received_at, sensor_id FROM originals
                            WHERE tenant_id=%s AND event_id=%s""", (ident["tenant_id"], eid)).fetchone()
-        if row and (row[0], row[1], row[2]) == (item["raw_sha256"], item["boot_id"], item["sequence"]):
+        if row and (row[0], row[1], row[2], row[5]) == (item["raw_sha256"], item["boot_id"], item["sequence"],
+                                                        ident["sensor_id"]):
             return {"event_id": eid, "result": "duplicate", "receipt_id": str(row[3]),
                     "received_at": rfc3339(row[4])}
-        reason = "content_mismatch" if row else "sequence_reused"
+        if row is None:
+            reason = "sequence_reused"
+        else:
+            reason = "content_mismatch" if row[5] == ident["sensor_id"] else "identity_reused"
         with c.transaction():
             c.execute("""INSERT INTO incidents (tenant_id, sensor_id, event_id, reason, detail, opened_at)
                          VALUES (%s,%s,%s,%s,%s,%s)""",

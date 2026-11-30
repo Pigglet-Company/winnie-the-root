@@ -7,7 +7,7 @@ colector mTLS → PostgreSQL. Vive aparte de `modules/` y no forma parte del bun
 | Pieza | Qué hace |
 |---|---|
 | `listener.py` | Señuelo HTTP mínimo: siempre 401 con desafío Basic. Límites antes de leer (8 KiB de cabecera, 64 KiB de cuerpo declarado, sin chunked). Minimiza antes de emitir: clase, resultado, sesión técnica y perfil; nunca ruta, cabeceras, cuerpo ni credencial. TLS obligatorio fuera de loopback. |
-| `agent.py` | Asigna event_id, boot y secuencia una vez y guarda los bytes exactos en SQLite (WAL). Exige volumen dm-crypt salvo `--allow-unencrypted-queue`. Lotes de 100 ítems / 1 MiB, resultado por ítem, cola de 256 MiB con pérdida contada e incidencia reservada, latido cada 10 s con contadores. |
+| `agent.py` | Asigna event_id, boot y secuencia una vez y guarda los bytes exactos en SQLite (WAL). Exige volumen dm-crypt salvo `--allow-unencrypted-queue`. Lotes de 100 ítems / 1 MiB, resultado por ítem, cola de 256 MiB con pérdida contada e incidencia reservada, latido cada 10 s con contadores por arranque (producidos, admitidos, repetidos, rechazados, en conflicto, perdidos, descartados). |
 | `contract.py` | Reglas del contrato v1.0 ([contracts/it-v1](../contracts/it-v1/README.md)). |
 
 ```bash
@@ -23,7 +23,8 @@ certificado de 7 días, revocación inmediata, una transacción PostgreSQL por r
 Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
 los mismos bytes si el colector no responde.
 
-Vista (`view.py`): por sensor, latido, temporizador del colector y monitor de red como fuentes
+Vista (`view.py`): alertas de la regla `it.credential_presented` (cada presentación de credencial, con
+sus evidencias y recibo; un sondeo sin credencial no la dispara); por sensor, fuente impugnada si hay conflicto, latido, temporizador del colector y monitor de red como fuentes
 distintas; arranques con sus faltas de secuencia; por evento, hora observada, recepción, desfase
 aparente, recibo y recepción tardía.
 

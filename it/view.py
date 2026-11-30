@@ -23,13 +23,14 @@ from agent import HEARTBEAT_S, rfc3339
 from store import Store
 
 MISSED = 3   # aviso a tres periodos
+RULE = "it.credential_presented"   # regla del piloto: una presentación de credencial abre alerta; un sondeo no
 
 
 def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-def _gaps(seqs: list[int]) -> list[tuple[int, int]]:
+def _faltas(seqs: list[int]) -> list[tuple[int, int]]:
     out, expected = [], 1
     for s in sorted(set(seqs)):
         if s > expected:
@@ -61,7 +62,7 @@ def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[st
                     """SELECT boot_id, min(received_at), array_agg(sequence) FROM originals
                        WHERE tenant_id=%s AND sensor_id=%s GROUP BY boot_id ORDER BY 2, 1""", (tenant, s)):
                 boots.append({"boot_id": boot, "first_received_at": first, "received": len(seqs),
-                              "last_sequence": max(seqs), "gaps": _gaps(seqs)})
+                              "last_sequence": max(seqs), "faltas": _faltas(seqs)})
             lifecycle = [json.loads(bytes(r[0])).get("event") for r in c.execute(
                 """SELECT raw FROM originals WHERE tenant_id=%s AND sensor_id=%s AND kind='sensor.lifecycle'
                    ORDER BY received_at""", (tenant, s))]
@@ -71,8 +72,21 @@ def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[st
                                            AND sensor_id=%s GROUP BY 1""", (tenant, s)).fetchall())
             latido = json.loads(bytes(beats[-1][1])) if beats else None
             out.append({"sensor_id": s, "latido": latido, "colector": col, "red": {"state": "sin_fuente"},
-                        "boots": boots, "lifecycle": lifecycle, "incidents": incidents, "rejections": rejections})
+                        "boots": boots, "lifecycle": lifecycle, "incidents": incidents, "impugnada": incidents > 0,
+                        "rejections": rejections})
     return out
+
+
+def alerts(st: Store, tenant: str) -> list[dict[str, Any]]:
+    """Alertas de la regla RULE: cada auth.result (presentación de credencial) con sus evidencias,
+    la propia presentación y la petición que la trajo, y el recibo del colector."""
+    with st.connect() as c:
+        rows = c.execute("""SELECT sensor_id, event_id, envelope, received_at, receipt_id FROM originals
+                            WHERE tenant_id=%s AND kind='auth.result' ORDER BY received_at""", (tenant,)).fetchall()
+    return [{"rule": RULE, "sensor_id": s, "session_id": env.get("session_id"), "received_at": rfc3339(rec),
+             "observed_at": env.get("observed_at"), "receipt_id": str(receipt),
+             "evidence": [str(eid)] + ([env["parent_event_id"]] if env.get("parent_event_id") else [])}
+            for s, eid, env, rec, receipt in rows]
 
 
 def events(st: Store, tenant: str, sensor: str, limit: int = 100) -> list[dict[str, Any]]:
@@ -104,6 +118,10 @@ def main() -> None:
     ap.add_argument("--events", type=int, default=20)
     a = ap.parse_args()
     st = Store(a.dsn, "view", new_signing_key())
+    for al in alerts(st, a.tenant):
+        if not a.sensor or al["sensor_id"] == a.sensor:
+            print(f"ALERTA {al['rule']} {al['sensor_id']} sesión={al['session_id']} obs={al['observed_at']}"
+                  f" rec={al['received_at']} recibo={al['receipt_id'][:8]} evidencias={','.join(al['evidence'])}")
     for s in sensors(st, a.tenant):
         if a.sensor and s["sensor_id"] != a.sensor:
             continue
@@ -112,12 +130,13 @@ def main() -> None:
               + (f" desde {rfc3339(col['since'])}" if col["since"] else "")
               + f" · latido: producidos={lat.get('produced', '?')} en_cola={lat.get('queued', '?')}"
               f" perdidos={lat.get('lost', '?')}{' (magnitud desconocida)' if lat.get('lost_unknown') else ''}"
-              f" · red={s['red']['state']} · incidencias={s['incidents']} · rechazos={s['rejections']}")
+              f" · red={s['red']['state']} · incidencias={s['incidents']}{' (fuente impugnada)' if s['impugnada'] else ''}"
+              f" · rechazos={s['rejections']}")
         for b, e in col["huecos"]:
             print(f"   hueco {rfc3339(b)} → reanudado {rfc3339(e)}")
         for b in s["boots"]:
             print(f"   arranque {b['boot_id']} desde {rfc3339(b['first_received_at'])}: {b['received']} recibidos,"
-                  f" faltan {b['gaps'] or 'ninguno'}")
+                  f" faltan {b['faltas'] or 'ninguna'}")
         for e in events(st, a.tenant, s["sensor_id"], a.events):
             print(f"   {e['boot_id'][:8]}#{e['sequence']:<5} {e['kind']:<18} obs={e['observed_at']}"
                   f" rec={e['received_at']} desfase≈{e['apparent_skew_s']}s reloj={e['clock']['state']}"

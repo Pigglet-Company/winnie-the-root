@@ -17,11 +17,11 @@ agente → colector mTLS → custodia → vista.
 
 | Criterio de ENTREGAS | Cómo se comprueba | Resultado |
 |---|---|---|
-| GET sin credencial y Basic ficticio: 401; sólo el segundo es presentación | Dos peticiones HTTPS al listener | Ambas 401; el sondeo deja `protocol.request`, la Basic además `auth.result` |
+| GET sin credencial y Basic ficticio: 401; sólo el segundo es presentación | Dos peticiones HTTPS al listener | Ambas 401; el sondeo deja `protocol.request`, la Basic además `auth.result`; sólo la Basic abre alerta de la regla `it.credential_presented`, citando presentación y petición |
 | Canario en stdout, errores, cola, originales, índices, exports y backups | El canario va en la URL, el `User-Agent` y la contraseña Basic; se busca en el log capturado, `queue.db*`, `originals` (bytes y sobre), la salida de la vista y un `pg_dump` | Ausente en todas. Índices y exports del piloto aún no existen: repetir cuando se incorporen |
 | ACK perdido tras commit | El lote se confirma sin que el agente vea la respuesta y se reenvía | `duplicate` con los mismos `receipt_id` |
 | Bytes repetidos y dos ocurrencias legítimas | Otra presentación con el mismo original | Segundo evento con su propio `event_id` y bytes idénticos |
-| Conflicto | Mismo `event_id` con otro original | `conflict`; se conserva el primero |
+| Conflicto | Mismo `event_id` con otro original | `conflict`; se conserva el primero y la vista marca la fuente como impugnada |
 | Corte, cola llena, reinicio, reloj desplazado, reanudación | Colector parado 120 s, cola de 20 000 B llena, agente nuevo sobre la misma cola, reloj del sensor +300 s | Incidencia `queue_full`; nuevo arranque; las faltas de secuencia del arranque 1 cuadran con su contador `lost` (pérdida acotada); hueco de 120 s visto por el colector; el evento del arranque 2 conserva su hora con desfase aparente de 300 s |
 
 ## Límites medidos
@@ -44,8 +44,23 @@ Valores iniciales de ensayo de V2, medidos con `acceptance/H01/measure.py` (3 00
 | Antes: `tests/test_it_view.py` | Rojo: no había vista |
 | Antes: contadores tras reinicio | Rojo: el arranque nuevo heredaba los contadores del anterior (diseño: «por sensor, boot e intervalo») |
 | Antes: entrega | Rojo: el listener no enviaba nunca la cola al colector |
-| Después: `python -m unittest discover -s tests -p 'test_it_*.py'` | 53 pruebas OK |
+| Después: `python -m unittest discover -s tests -p 'test_it_*.py'` | 61 pruebas OK |
 | `ruff check modules tests it` | Sin hallazgos |
+
+## Revisión (code-review, ejes estándares y especificación)
+
+Corregido en este corte, cada punto con su prueba:
+
+| Hallazgo | Corrección |
+|---|---|
+| El handshake TLS corría en el hilo de aceptación: un cliente que no lo completa bloqueaba a todos (listener y colector) | Handshake diferido al hilo de la conexión |
+| Otro sensor que reenviaba un `event_id` ajeno con los mismos bytes recibía `duplicate` y el recibo del primero | `conflict` con motivo `identity_reused` |
+| `retry` documentado pero nunca devuelto: un fallo de PostgreSQL tiraba el lote entero | Fallo al guardar un ítem → `retry` sólo para ese ítem |
+| La incidencia `queue_full` no contaba como producida; los repetidos se sumaban a admitidos | Contadores cuadran: producidos = admitidos + repetidos + perdidos + en cola + apartados |
+| Lo apartado (rechazo, conflicto) no contaba contra el límite de la cola | Cuenta; la reserva de la incidencia también se comprueba |
+| Sin regla ni alerta para el SOC | `view.alerts`: regla `it.credential_presented` con evidencias y recibo |
+| Conflicto sin impugnar la fuente | La vista marca la fuente impugnada |
+| `gaps` frente al glosario | `faltas` |
 
 ## Límites conocidos
 
@@ -53,6 +68,10 @@ Valores iniciales de ensayo de V2, medidos con `acceptance/H01/measure.py` (3 00
 - El monitor de red no existe en este candidato; la vista lo muestra como `sin_fuente` y no lo infiere.
 - Los servidores usan un hilo por conexión sin tope; acotarlo corresponde a H02.
 - La clave de la CA vive en el host del colector.
+- `lost_unknown` (el contador no se pudo escribir) vive en memoria: si el agente cae antes del siguiente latido, se pierde con él.
+- El registro de adquisición guarda `config_ref` (`it-minimo-v1`) sin digest de la instantánea de configuración (P1): pendiente de la configuración firmada de H02.
+- Conexiones sin petición (E3, «B sin cierre observado») y los eventos del vigilante del colector (E5/E7) son el caso E1–E7 de H03; aquí el silencio se calcula al leer, no se guarda.
+- Si se pierde la `protocol.request` de una presentación por cola llena, su `auth.result` queda sin padre; la pérdida sí se cuenta.
 - Sin aviso de reloj: el agente declara `state: unknown`; la vista muestra el desfase aparente, que incluye el retraso de la cola.
 
 ## Siguiente acción verificable

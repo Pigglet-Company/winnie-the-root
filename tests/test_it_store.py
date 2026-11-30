@@ -82,6 +82,22 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.ingest(ID, [twin])[0]["result"], "conflict")
         self.assertEqual(self.store.incidents()[0]["reason"], "sequence_reused")
 
+    def test_another_sensor_replaying_an_identity_is_a_conflict_not_the_first_receipt(self):
+        (item,) = self.items()
+        self.store.ingest(ID, [item])
+        other = {**ID, "sensor_id": "S2"}
+        (r,) = self.store.ingest(other, [item | {"sensor_id": "S2"}])
+        self.assertEqual(r["result"], "conflict")
+        self.assertNotIn("receipt_id", r)
+
+    def test_a_failure_while_storing_one_item_asks_to_retry_that_item_only(self):
+        a, b = self.items(2)
+        with psycopg.connect(self.store.dsn, autocommit=True) as c:
+            c.execute("ALTER TABLE originals ADD CONSTRAINT t_only_seq1 CHECK (sequence = 1)")
+        results = self.store.ingest(ID, [a, b])
+        self.assertEqual([r["result"] for r in results], ["accepted", "retry"])
+        self.assertEqual(self.store.count(), 1)
+
     def test_identity_mismatch_and_bad_hash_are_rejected_without_keeping_payload(self):
         a, b = self.items(2)
         b["raw_sha256"] = "0" * 64

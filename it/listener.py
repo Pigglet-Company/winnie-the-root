@@ -31,7 +31,7 @@ METHODS = {"GET": "read", "HEAD": "read", "OPTIONS": "read", "POST": "write", "P
 REASONS = {401: "Unauthorized", 400: "Bad Request", 411: "Length Required", 413: "Content Too Large",
            431: "Request Header Fields Too Large"}
 
-Emit = Callable[..., str]   # emit(kind, data, session_id, parent_event_id=None) -> event_id
+Emit = Callable[..., Optional[str]]   # emit(kind, data, session_id, parent_event_id=None) -> event_id o None si se perdió
 log = logging.getLogger("winnie.it.listener")
 
 
@@ -133,8 +133,14 @@ class Server(socketserver.ThreadingTCPServer):
         sock, addr = super().get_request()
         if self.tls is not None:
             sock.settimeout(IDLE_TIMEOUT_S)
-            sock = self.tls.wrap_socket(sock, server_side=True)
+            # Handshake diferido al hilo de la conexión: un cliente lento no bloquea la aceptación.
+            sock = self.tls.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
         return sock, addr
+
+    def finish_request(self, request, client_address):
+        if self.tls is not None:
+            request.do_handshake()
+        super().finish_request(request, client_address)
 
     def handle_error(self, request, client_address):
         # Sin traceback: podría arrastrar bytes del cliente al log.

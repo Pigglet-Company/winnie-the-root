@@ -35,7 +35,7 @@ MAX_BATCH_BYTES = 1024 * 1024
 MAX_QUEUE_BYTES = 256 * 1024 * 1024
 HEARTBEAT_S = 10
 PRODUCER = {"producer": "it-http-listener", "version": "1.0.0", "build": "dev", "config_ref": "it-minimo-v1"}
-COUNTERS = ("produced", "acked", "rejected", "conflict", "lost", "discarded")
+COUNTERS = ("produced", "acked", "duplicate", "rejected", "conflict", "lost", "discarded")
 UNKNOWN_CLOCK = {"state": "unknown", "offset_ms": None, "uncertainty_ms": None, "source": None}
 
 _SCHEMA = """
@@ -110,20 +110,24 @@ class Agent:
             if len(raw) > MAX_ITEM:
                 self._bump("discarded")
                 return None
-            used = self._queued_bytes()
+            used = self._held_bytes()   # lo apartado (rechazado, conflicto) también ocupa disco
             if used + size > self.max_queue_bytes - self.reserve:
                 self._bump("lost")
-                if not self.full:
-                    self.full = True
-                    self._insert_incident(used)
-                return None
+                opened = not self.full and self._insert_incident(used)
+            else:
+                opened = None
+                self.db.execute("INSERT INTO queue (event_id, envelope, raw, size) VALUES (?, ?, ?, ?)",
+                                (env["event_id"], envelope, raw, size))
+        # Sólo tras el commit: si la transacción se deshace, el estado de cola llena no cambia.
+        if opened is None:
             self.full = False
-            self.db.execute("INSERT INTO queue (event_id, envelope, raw, size) VALUES (?, ?, ?, ?)",
-                            (env["event_id"], envelope, raw, size))
             return env["event_id"]
+        self.full = self.full or opened
+        return None
 
-    def _insert_incident(self, used: int) -> None:
-        """Incidencia de cola llena en el espacio reservado (misma transacción que la pérdida)."""
+    def _insert_incident(self, used: int) -> bool:
+        """Incidencia de cola llena en el espacio reservado (misma transacción que la pérdida).
+        Cuenta como producida. Si ni la reserva alcanza, no se escribe: la pérdida ya está contada."""
         self.seq += 1
         raw = contract.original("sensor.lifecycle", {"event": "queue_full", "queued_bytes": used,
                                                      "limit_bytes": self.max_queue_bytes})
@@ -133,8 +137,14 @@ class Agent:
                "kind": "sensor.lifecycle", "observed_at": rfc3339(self.now()), "clock": self.clock_info(),
                "provenance": dict(self.producer), "raw_sha256": hashlib.sha256(raw).hexdigest()}
         envelope = json.dumps(env, separators=(",", ":"))
+        size = len(envelope) + len(raw)
+        self._bump("produced")
+        if used + size > self.max_queue_bytes:
+            self._bump("lost")
+            return False
         self.db.execute("INSERT INTO queue (event_id, envelope, raw, size) VALUES (?, ?, ?, ?)",
-                        (env["event_id"], envelope, raw, len(envelope) + len(raw)))
+                        (env["event_id"], envelope, raw, size))
+        return True
 
     def heartbeat(self) -> Optional[str]:
         s = self.state()
@@ -203,7 +213,7 @@ class Agent:
                 res, eid = r.get("result"), r.get("event_id")
                 if res in ("accepted", "duplicate"):
                     if self.db.execute("DELETE FROM queue WHERE event_id=? AND status='queued'", (eid,)).rowcount:
-                        self._bump("acked")
+                        self._bump("acked" if res == "accepted" else "duplicate")
                 elif res in ("rejected", "conflict"):
                     if self.db.execute("UPDATE queue SET status=?, reason=? WHERE event_id=? AND status='queued'",
                                        (res, str(r.get("reason", ""))[:64], eid)).rowcount:
@@ -220,6 +230,9 @@ class Agent:
 
     def _bump(self, name: str) -> None:
         self.db.execute("UPDATE counters SET value = value + 1 WHERE boot_id=? AND name=?", (self.boot_id, name))
+
+    def _held_bytes(self) -> int:
+        return self.db.execute("SELECT coalesce(sum(size), 0) FROM queue").fetchone()[0]
 
     def _queued_bytes(self) -> int:
         return self.db.execute("SELECT coalesce(sum(size), 0) FROM queue WHERE status='queued'").fetchone()[0]

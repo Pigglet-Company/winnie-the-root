@@ -90,7 +90,9 @@ class H01AcceptanceTest(unittest.TestCase):
         basic = "Basic " + base64.b64encode(f"admin:{CANARY}".encode()).decode()
         self.assertEqual(http_get({}), 401)
         self.assertEqual(http_get({"Authorization": basic, "User-Agent": CANARY}), 401)
-        self.assertEqual([i["kind"] for i in ag.batch()], ["protocol.request", "protocol.request", "auth.result"])
+        probe, presented_req, presented = ag.batch()
+        self.assertEqual([i["kind"] for i in (probe, presented_req, presented)],
+                         ["protocol.request", "protocol.request", "auth.result"])
 
         # 2. ACK perdido tras commit, bytes repetidos, dos ocurrencias legítimas y un conflicto.
         first = post(ag.batch())                       # commit sin que el agente lo vea
@@ -141,13 +143,19 @@ class H01AcceptanceTest(unittest.TestCase):
         self.assertEqual(set(boots), {ag.boot_id, ag2.boot_id})
         b1, old = boots[ag.boot_id], ag.state()   # el listener aún escribe en el agente viejo
         self.assertGreater(old["lost"], lost_boot1 - 1)
-        missing = sum(b - a + 1 for a, b in b1["gaps"]) + (old["sequence"] - b1["last_sequence"])
+        missing = sum(b - a + 1 for a, b in b1["faltas"]) + (old["sequence"] - b1["last_sequence"])
         self.assertEqual(missing, old["lost"], "pérdida acotada: las faltas de secuencia cuadran con lo contado")
         self.assertIn("queue_full", s["lifecycle"])
         self.assertEqual(s["latido"]["lost"], 0, "el arranque nuevo empieza su propia cuenta")
         self.assertEqual(s["colector"]["huecos"][0][1] - s["colector"]["huecos"][0][0], timedelta(seconds=120))
         shifted = [e for e in view.events(st, "T1", "S1", 1000) if e["boot_id"] == ag2.boot_id and e["kind"] == "auth.result"]
         self.assertEqual(shifted[0]["apparent_skew_s"], 300, "hora original conservada, desfase visible")
+
+        alerted = [al for al in view.alerts(st, "T1") if presented["event_id"] in al["evidence"]]
+        self.assertEqual(alerted[0]["evidence"], [presented["event_id"], presented_req["event_id"]],
+                         "la presentación abre la alerta de la regla con sus evidencias")
+        self.assertFalse([al for al in view.alerts(st, "T1") if probe["event_id"] in al["evidence"]],
+                         "el sondeo sin credencial no satisface la regla")
 
         # 4. El canario no está en ninguna salida: logs, cola, originales, vista y copia de seguridad.
         dump = ""
@@ -156,7 +164,7 @@ class H01AcceptanceTest(unittest.TestCase):
             dump = subprocess.run([f"{pg_bin}/pg_dump", "-d", dsn], capture_output=True, text=True, check=True).stdout
             self.assertIn("originals", dump)
         outputs = {"log": log.getvalue(), "backup": dump,
-                   "vista": json.dumps([view.sensors(st, "T1", now=cc.t),
+                   "vista": json.dumps([view.sensors(st, "T1", now=cc.t), view.alerts(st, "T1"),
                                         view.events(st, "T1", "S1", 1000)], default=str)}
         for f in glob.glob(queue + "*"):
             outputs[f] = Path(f).read_bytes().decode("latin-1")
