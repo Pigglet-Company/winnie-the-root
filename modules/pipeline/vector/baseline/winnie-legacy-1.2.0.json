@@ -3,7 +3,7 @@
   "rule_version": "1.2.0",
   "fixtures": {
     "cowrie/cowrie.json": "012a59f7549a5b06f3fca1f8e5d4e1b5dc482c06c8d77bf13dbebb4fd4727e82",
-    "manifest.json": "805a19244b00db8ff03bcf1a2600abe037cf8e832cbeca0855c4781f18d55610",
+    "manifest.json": "699c0779fb78f11449e415cdd17736e5e4bc45c1bad74ceb51caede2c91d8231",
     "opencanary/opencanary.log": "563156596011dcf7cd871d7ea766b77c1fe8f46b3076bfc8bc2b8f771db2bc79",
     "web/web.jsonl": "5099c6e4a476eaef8f5c37e7ccf112bdd466ed0ff3eb60145eb01bb4b1c8b03f"
   },

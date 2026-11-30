@@ -1,7 +1,43 @@
 {
-  "generated_at": "2026-11-24T14:09:49.310Z",
+  "manifest_version": 2,
+  "generator": {
+    "name": "generate_sample_data.py",
+    "version": "2.0.0"
+  },
+  "run_id": "synthetic-20261124T140949Z-01d0f3eb",
+  "profile": "synthetic",
+  "provenance_class": "synthetic",
+  "as_of": "2026-11-24T14:09:49Z",
   "seed": 42,
   "days": 7,
+  "events": 6000,
+  "ips": 90,
+  "sources": {
+    "cowrie": {
+      "file": "cowrie/cowrie.json",
+      "sha256": "012a59f7549a5b06f3fca1f8e5d4e1b5dc482c06c8d77bf13dbebb4fd4727e82",
+      "lines": 4947,
+      "indexed": 4138,
+      "ignored": 806,
+      "invalid": 3
+    },
+    "opencanary": {
+      "file": "opencanary/opencanary.log",
+      "sha256": "563156596011dcf7cd871d7ea766b77c1fe8f46b3076bfc8bc2b8f771db2bc79",
+      "lines": 695,
+      "indexed": 692,
+      "ignored": 1,
+      "invalid": 2
+    },
+    "web": {
+      "file": "web/web.jsonl",
+      "sha256": "5099c6e4a476eaef8f5c37e7ccf112bdd466ed0ff3eb60145eb01bb4b1c8b03f",
+      "lines": 1173,
+      "indexed": 1171,
+      "ignored": 0,
+      "invalid": 2
+    }
+  },
   "total_lines": 6815,
   "lines_per_file": {
     "cowrie": 4947,

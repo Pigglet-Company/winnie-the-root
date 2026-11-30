@@ -92,6 +92,8 @@ services:
       - VECTOR_LOG=info
       - OPENSEARCH_USER=admin
       - OPENSEARCH_PASSWORD=${OPENSEARCH_ADMIN_PASSWORD:-}
+      - WINNIE_RUN_ID=${WINNIE_RUN_ID:-live}       # ejecución y perfil que se anotan en cada evento
+      - WINNIE_PROFILE=${WINNIE_PROFILE:-unknown}
     volumes:
       - honeylogs-cowrie:/logs/cowrie:ro           # logs de cada productor, SOLO LECTURA
       - honeylogs-opencanary:/logs/opencanary:ro

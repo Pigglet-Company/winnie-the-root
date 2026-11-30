@@ -18,12 +18,28 @@ Los valores por defecto se declaran en Compose. Crea un `.env` local únicamente
 ## 1. Modo dev con datos sintéticos (sin módulos A y B)
 ```bash
 cd modules/pipeline
-./scripts/init.sh                             # volúmenes externos honeylogs-* del modelo base
-python3 tools/generate_sample_data.py          # ./sample-logs (≈6000 eventos, 7 días)
-docker compose -f compose.yml -f compose.dev.yml up -d
-./scripts/import_dashboards.sh                 # espera a Dashboards e importa
-./tests/e2e_check.sh                           # verificación extremo a extremo
+../../scripts/up.sh synthetic                  # lote nuevo en runs/synthetic/<run_id>/ y arranque
+./tests/e2e_check.sh                           # contabilidad exacta por fuente de esa ejecución
 ```
+A mano, con el lote congelado del repositorio (`sample-logs/`, 6815 líneas, mismo resultado siempre):
+```bash
+../../scripts/init.sh                          # volúmenes externos honeylogs-*
+SAMPLE_LOGS_DIR=./sample-logs WINNIE_RUN_ID=synthetic-20261124T140949Z-01d0f3eb WINNIE_PROFILE=synthetic \
+  docker compose -f compose.yml -f compose.dev.yml up -d
+./scripts/import_dashboards.sh
+SAMPLES=sample-logs ./tests/e2e_check.sh
+```
+El perfil sintético usa volúmenes propios (`*-synthetic`): nunca mezcla datos con el perfil `full`.
+
+### Contabilidad por fuente
+`tools/generate_sample_data.py --as-of <instante>` produce los mismos bytes para la misma semilla e
+instante, y su `manifest.json` (versión 2) dice, por fuente, cuántas líneas hay y cuántas deben
+acabar indexadas, ignoradas o inválidas. Cada evento indexado lleva `ingest.run_id` e
+`ingest.profile`. Vector publica sus contadores dentro de la red del pipeline
+(`http://pl-vector:9598/metrics`, sin puerto en el host) y `tools/accounting.py` los convierte en
+una tabla por fuente o los compara con un manifiesto (`check`): cualquier diferencia, aunque sea de
+una línea, es un fallo. Si OpenSearch rechaza eventos, Vector solo los cuenta en global y la
+herramienta declara desconocida la pérdida de cada fuente.
 Abre <http://localhost:5601/app/dashboards#/view/hp-dashboard> (rango de tiempo: últimos 30 días).
 
 ## 2. Modo con logs reales (A y B escribiendo en sus volúmenes)

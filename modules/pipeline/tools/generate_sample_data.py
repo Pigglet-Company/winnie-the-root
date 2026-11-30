@@ -7,11 +7,14 @@ varios días de actividad realista:
     <out>/cowrie/cowrie.json
     <out>/opencanary/opencanary.log
     <out>/web/web.jsonl
-    <out>/manifest.json      (recuentos esperados, usados por tests/e2e_check.sh)
+    <out>/manifest.json      (identidad de la ejecución y recuentos esperados por fuente)
 
 Uso:
-    python3 tools/generate_sample_data.py                       # 6000 eventos, 7 días
-    python3 tools/generate_sample_data.py --events 20000 --days 14 --seed 7
+    python3 tools/generate_sample_data.py --as-of 2026-11-24T14:09:49Z     # lote congelado sample-logs/
+    python3 tools/generate_sample_data.py --as-of now --out runs/synthetic/x  # datos recientes
+
+La salida depende solo de los argumentos: la misma semilla y el mismo --as-of producen los mismos
+bytes. --as-of now se resuelve una vez y queda escrito en el manifiesto para poder repetirlo.
 
 Solo usa la biblioteca estándar (Python 3.12). Las IPs son públicas aleatorias
 (no corresponden a ningún atacante real) y los hashes/ficheros son ficticios.
@@ -89,9 +92,9 @@ CMDI_PAYLOADS = ["127.0.0.1;cat /etc/passwd", "127.0.0.1 && whoami", "`id`", "$(
 class Gen:
     """Contexto de generación (RNG, IPs, ventana temporal)."""
 
-    def __init__(self, seed: int, days: int, n_ips: int) -> None:
+    def __init__(self, seed: int, days: int, n_ips: int, as_of: datetime) -> None:
         self.rng = random.Random(seed)
-        self.end = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
+        self.end = as_of - timedelta(minutes=5)
         self.start = self.end - timedelta(days=days)
         self.ips = [self.rand_ip() for _ in range(n_ips)]
         # Distribución tipo Zipf: pocas IPs muy activas, cola larga
@@ -368,28 +371,55 @@ def write_jsonl(path: Path, rows: list[tuple[datetime, str]], extra_lines: list[
     return len(lines)
 
 
+MANIFEST_VERSION = 2
+GENERATOR_VERSION = "2.0.0"
+SOURCE_FILES = {"cowrie": "cowrie/cowrie.json", "opencanary": "opencanary/opencanary.log", "web": "web/web.jsonl"}
+
+
+def parse_as_of(value: str) -> datetime:
+    """Instante de corte en UTC, al segundo. 'now' se resuelve una sola vez."""
+    if value == "now":
+        return datetime.now(timezone.utc).replace(microsecond=0)
+    t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise argparse.ArgumentTypeError("--as-of necesita zona horaria (p. ej. 2026-11-24T14:09:49Z)")
+    return t.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def run_id(profile: str, as_of: datetime, params: dict[str, int]) -> str:
+    """Identificador estable de la ejecución: mismos argumentos, mismo run_id."""
+    key = json.dumps({"profile": profile, "as_of": iso_s(as_of), **params}, sort_keys=True)
+    return f"{profile}-{as_of:%Y%m%dT%H%M%SZ}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
+
+
+def iso_s(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Genera logs sintéticos de honeypots (Cowrie, OpenCanary, web).")
+    ap.add_argument("--as-of", required=True, type=parse_as_of,
+                    help="instante de corte UTC (ISO 8601 con zona) o 'now'; fija la ventana temporal")
     ap.add_argument("--events", type=int, default=6000, help="eventos que se indexarán (mínimo; defecto 6000)")
     ap.add_argument("--days", type=int, default=7, help="días de actividad (defecto 7)")
     ap.add_argument("--ips", type=int, default=90, help="IPs atacantes distintas (defecto 90)")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--profile", default="synthetic", help="perfil que consume la ejecución (defecto synthetic)")
     ap.add_argument("--out", type=Path, default=Path("sample-logs"))
     args = ap.parse_args()
 
-    g = Gen(args.seed, args.days, args.ips)
+    g = Gen(args.seed, args.days, args.ips, args.as_of)
     rows: dict[str, list[tuple[datetime, str]]] = {"cowrie": [], "opencanary": [], "web": []}
     mapped = {"cowrie": 0, "opencanary": 0, "web": 0}
-    ignored = 0
+    ignored = {"cowrie": 0, "opencanary": 0, "web": 0}
 
     def add(key: str, evs: list[Event]) -> None:
-        nonlocal ignored
         for when, ev, indexed in evs:
             rows[key].append((when, json.dumps(ev, ensure_ascii=False, separators=(",", ":"))))
             if indexed:
                 mapped[key] += 1
             else:
-                ignored += 1
+                ignored[key] += 1
 
     add("opencanary", opencanary_boot(g))
     while sum(mapped.values()) < args.events:
@@ -398,20 +428,36 @@ def main() -> None:
 
     bad = corrupt_lines(g)
     out = args.out
-    total_lines = {
-        "cowrie": write_jsonl(out / "cowrie" / "cowrie.json", rows["cowrie"], bad["cowrie"], g.rng),
-        "opencanary": write_jsonl(out / "opencanary" / "opencanary.log", rows["opencanary"], bad["opencanary"], g.rng),
-        "web": write_jsonl(out / "web" / "web.jsonl", rows["web"], bad["web"], g.rng),
-    }
+    total_lines = {k: write_jsonl(out / f, rows[k], bad[k], g.rng) for k, f in SOURCE_FILES.items()}
+    params = {"seed": args.seed, "days": args.days, "events": args.events, "ips": args.ips}
     manifest = {
-        "generated_at": iso_ms(datetime.now(timezone.utc)),
-        "seed": args.seed,
-        "days": args.days,
+        "manifest_version": MANIFEST_VERSION,
+        "generator": {"name": "generate_sample_data.py", "version": GENERATOR_VERSION},
+        "run_id": run_id(args.profile, args.as_of, params),
+        "profile": args.profile,
+        "provenance_class": "synthetic",
+        "as_of": iso_s(args.as_of),
+        **params,
+        # Una entrada por fuente: lo que el colector debe leer y en qué acaba cada línea.
+        #   indexed: llega al índice · ignored: el normalizador la descarta a propósito
+        #   invalid: no se puede interpretar y va a la cola de errores
+        "sources": {
+            k: {
+                "file": f,
+                "sha256": hashlib.sha256((out / f).read_bytes()).hexdigest(),
+                "lines": total_lines[k],
+                "indexed": mapped[k],
+                "ignored": ignored[k],
+                "invalid": len(bad[k]),
+            }
+            for k, f in SOURCE_FILES.items()
+        },
+        # Claves de la versión 1, que siguen leyendo los scripts anteriores.
         "total_lines": sum(total_lines.values()),
         "lines_per_file": total_lines,
         "expected_indexed": sum(mapped.values()),
         "expected_indexed_per_honeypot": mapped,
-        "ignored_lines": ignored,
+        "ignored_lines": sum(ignored.values()),
         "corrupt_lines": sum(len(v) for v in bad.values()),
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
