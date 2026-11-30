@@ -21,6 +21,8 @@ import ssl
 import uuid
 from typing import Callable, Optional
 
+from serving import Bounded
+
 MAX_HEADER = 8 * 1024        # cabecera completa
 MAX_BODY = 64 * 1024         # cuerpo declarado; se descarta sin conservarlo
 MAX_HEADERS = 64
@@ -121,7 +123,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.flush()
 
 
-class Server(socketserver.ThreadingTCPServer):
+class Server(Bounded, socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 

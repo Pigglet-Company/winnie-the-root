@@ -15,7 +15,7 @@ python3 it/listener.py --host 0.0.0.0 --port 8443 --cert c.pem --key k.pem \
   --queue /srv/winnie-queue/queue.db --tenant T1 --sensor S1
 ```
 
-Pruebas: `python3 -m unittest tests.test_it_contract tests.test_it_listener tests.test_it_agent`.
+Pruebas: `python3 -m unittest discover -s tests -p 'test_it_*.py'`.
 
 Colector (`collector.py`, `store.py`, `enroll.py`; dependencias en `requirements.txt`): alta con token de un uso y huella,
 certificado de 7 días renovable con el vigente (`enroll.py --renew`; el anterior queda retirado), revocación
@@ -45,6 +45,11 @@ plugin colgado se marca `sin_respuesta` a los 2 s y uno caído se reinicia con e
 sirviendo. La cuota por plugin (`max_events_per_s`) descarta registros, nunca servicio, y lo descartado se
 cuenta. `config_ref` nombra la revisión y el digest del perfil aplicado, y el latido lleva el estado de cada
 plugin.
+
+Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
+conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte
+de su vNIC y la sonda que, desde una VM controlada, comprueba que sólo alcanza el buzón en IPv4 e IPv6. Listener,
+buzón y gestión aceptan como mucho 64 conexiones simultáneas; por encima se cierran sin crear hilo.
 
 Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
 los mismos bytes si el colector no responde.

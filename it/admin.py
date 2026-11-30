@@ -25,6 +25,7 @@ import profile
 import view
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from oidc import AuthError, Verifier
+from serving import Bounded
 from store import Store
 
 log = logging.getLogger("winnie.it.admin")
@@ -255,7 +256,7 @@ def _revision_of(etag: str) -> int:
 WRITES = {"sensor.revoke", "enrolment.create", "profile.write", "profile.revert"}
 
 
-class Server(ThreadingHTTPServer):
+class Server(Bounded, ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, addr: tuple[str, int], handler: type, tls: ssl.SSLContext | None):

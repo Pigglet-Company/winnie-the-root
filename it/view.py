@@ -86,12 +86,17 @@ def alerts(st: Store, tenant: str) -> list[dict[str, Any]]:
     """Alertas de la regla RULE: cada auth.result (presentación de credencial) con sus evidencias,
     la propia presentación y la petición que la trajo, y el recibo del colector."""
     with st.connect() as c:
-        rows = c.execute("""SELECT sensor_id, event_id, envelope, received_at, receipt_id FROM originals
-                            WHERE tenant_id=%s AND kind='auth.result' ORDER BY received_at""", (tenant,)).fetchall()
+        rows = c.execute("""SELECT a.sensor_id, a.event_id, a.envelope, a.received_at, a.receipt_id, p.event_id
+                            FROM originals a LEFT JOIN originals p
+                              ON p.tenant_id = a.tenant_id AND p.event_id = a.envelope->>'parent_event_id'
+                            WHERE a.tenant_id=%s AND a.kind='auth.result' ORDER BY a.received_at""",
+                         (tenant,)).fetchall()
+    # El padre sólo se resuelve dentro del tenant: uno ajeno cuenta como uno que aún no llegó.
     return [{"rule": RULE, "sensor_id": s, "session_id": env.get("session_id"), "received_at": rfc3339(rec),
              "observed_at": env.get("observed_at"), "receipt_id": str(receipt),
-             "evidence": [str(eid)] + ([env["parent_event_id"]] if env.get("parent_event_id") else [])}
-            for s, eid, env, rec, receipt in rows]
+             "evidence": [str(eid)] + ([str(parent)] if parent else []),
+             "parent": "pendiente" if env.get("parent_event_id") and not parent else None}
+            for s, eid, env, rec, receipt, parent in rows]
 
 
 def events(st: Store, tenant: str, sensor: str, limit: int = 100) -> list[dict[str, Any]]:
@@ -126,7 +131,8 @@ def main() -> None:
     for al in alerts(st, a.tenant):
         if not a.sensor or al["sensor_id"] == a.sensor:
             print(f"ALERTA {al['rule']} {al['sensor_id']} sesión={al['session_id']} obs={al['observed_at']}"
-                  f" rec={al['received_at']} recibo={al['receipt_id'][:8]} evidencias={','.join(al['evidence'])}")
+                  f" rec={al['received_at']} recibo={al['receipt_id'][:8]} evidencias={','.join(al['evidence'])}"
+                  + (" padre=pendiente" if al["parent"] else ""))
     for s in sensors(st, a.tenant):
         if a.sensor and s["sensor_id"] != a.sensor:
             continue
