@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Sensor IT: supervisor de plugins aislados bajo el perfil aplicado (H02; diseño §9 «Salud y control»).
+
+Cada plugin del manifiesto corre en su propio proceso, con límites de memoria y descriptores, y sólo
+habla con el supervisor por una tubería de líneas JSON. El supervisor es el único que escribe en la cola
+del agente: aplica la cuota de eventos por segundo de cada plugin (lo que la excede se cuenta como
+descartado, nunca corta el servicio), vigila el pulso de cada proceso (sin pulso: «sin_respuesta»),
+reinicia el que muere con espera creciente y lleva la salud de cada plugin en el latido. Un plugin
+bloqueado o caído no detiene a los demás. Qué corre y con qué puerto lo decide el perfil aplicado, y
+cada registro nombra la revisión del perfil en provenance.config_ref.
+
+    python3 it/sensor.py run --queue /var/lib/winnie/queue.db --tenant T1 --sensor S1 \\
+        --collector https://colector:9443 --sensor-dir /etc/winnie/sensor --tls-cert c.pem --tls-key k.pem
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from pathlib import Path
+from typing import IO, Any, Optional
+
+import profile
+
+TICK_S = 0.5
+UNRESPONSIVE_S = 2.0
+MAX_BACKOFF_S = 30.0
+MEM_LIMIT = 256 * 1024 * 1024
+FD_LIMIT = 256
+PARENTS_KEPT = 1024
+TLS_PLUGINS = {"http-basic-tls"}
+log = logging.getLogger("winnie.it.sensor")
+
+
+class Bucket:
+    """Cubeta de testigos: `rate` registros por segundo con ráfaga de `rate`."""
+
+    def __init__(self, rate: int, now=time.monotonic):
+        self.rate, self.now = rate, now
+        self.tokens, self.at = float(rate), now()
+
+    def take(self) -> bool:
+        t = self.now()
+        self.tokens = min(self.rate, self.tokens + (t - self.at) * self.rate)
+        self.at = t
+        if self.tokens >= 1:
+            self.tokens -= 1
+            return True
+        return False
+
+
+class Plugin:
+    """Un proceso de plugin y su estado visto por el supervisor."""
+
+    def __init__(self, sup: Supervisor, name: str, conf: dict[str, Any]):
+        self.sup, self.name, self.conf = sup, name, conf
+        self.proc: Optional[subprocess.Popen] = None
+        self.state, self.restarts, self.last_tick = "arrancando", 0, 0.0
+        self.stopping = threading.Event()
+        self.bucket = Bucket(conf["max_events_per_s"])
+        self.parents: OrderedDict[str, Optional[str]] = OrderedDict()   # ref local -> event_id
+        self.thread = threading.Thread(target=self.run, daemon=True, name=f"plugin-{name}")
+        self.thread.start()
+
+    def command(self) -> list[str]:
+        cmd = [sys.executable, str(Path(__file__).resolve()), "plugin", "--name", self.name,
+               "--host", self.sup.host, "--port", str(self.conf["port"])]
+        if self.name in TLS_PLUGINS:
+            cmd += ["--tls-cert", self.sup.tls_cert or "", "--tls-key", self.sup.tls_key or ""]
+        return cmd
+
+    def run(self) -> None:
+        backoff = 0.5
+        while not self.stopping.is_set():
+            started = time.monotonic()
+            try:
+                self.proc = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, close_fds=True)
+            except OSError:
+                self.state = "error"
+                self.stopping.wait(backoff)
+                continue
+            self.pump(self.proc.stdout)
+            self.proc.wait()
+            self.proc.stdin.close()
+            self.proc.stdout.close()
+            if self.stopping.is_set():
+                break
+            self.restarts += 1
+            self.state = "reiniciando"
+            log.warning("plugin %s terminó (código %s); reinicio %d", self.name, self.proc.returncode, self.restarts)
+            backoff = 0.5 if time.monotonic() - started > 60 else min(backoff * 2, MAX_BACKOFF_S)
+            self.stopping.wait(backoff)
+
+    def pump(self, out: IO[bytes]) -> None:
+        for line in out:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue   # un plugin no puede colar nada que no sea un mensaje bien formado
+            if not isinstance(msg, dict):
+                continue
+            if msg.get("tick"):
+                self.last_tick = time.monotonic()
+                if self.state != "activo":
+                    self.state = "activo"
+            elif "kind" in msg:
+                self.record(msg)
+
+    def record(self, msg: dict[str, Any]) -> None:
+        ref, parent = msg.get("ref"), msg.get("parent")
+        if parent is not None:
+            parent = self.parents.pop(parent, None)
+            if parent is None:   # el padre no entró (cuota): el hijo tampoco, y se cuenta
+                self.sup.agent.discard()
+                return
+        if not self.bucket.take():
+            self.sup.agent.discard()
+            return
+        event_id = self.sup.agent.emit(msg["kind"], msg.get("data") or {}, msg.get("session"), parent)
+        if ref is not None and event_id is not None:
+            self.parents[ref] = event_id
+            while len(self.parents) > PARENTS_KEPT:
+                self.parents.popitem(last=False)
+
+    def stop(self) -> None:
+        self.stopping.set()
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(2)
+            except subprocess.TimeoutExpired:
+                proc.kill()   # también vale para un proceso detenido (SIGSTOP)
+                proc.wait()
+        self.thread.join(5)
+
+    def status(self) -> dict[str, Any]:
+        state = self.state
+        if state == "activo" and time.monotonic() - self.last_tick > UNRESPONSIVE_S:
+            state = "sin_respuesta"
+        return {"state": state, "pid": self.proc.pid if self.proc else None, "restarts": self.restarts,
+                "port": self.conf["port"]}
+
+
+class Supervisor:
+    def __init__(self, agent: Any, host: str = "127.0.0.1", tls_cert: Optional[str] = None,
+                 tls_key: Optional[str] = None, manifest: Optional[dict[str, Any]] = None):
+        self.agent, self.host, self.tls_cert, self.tls_key = agent, host, tls_cert, tls_key
+        self.manifest = manifest or profile.load_manifest()
+        self.plugins: dict[str, Plugin] = {}
+        self.lock = threading.Lock()
+        agent.health = self.health
+
+    def effective(self, plugins: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """Configuración completa de cada plugin: lo del perfil sobre los valores por defecto del manifiesto."""
+        out = {}
+        for name, spec in self.manifest["plugins"].items():
+            defaults = {k: f.get("default") for k, f in spec["fields"].items()}
+            out[name] = defaults | (plugins.get(name) or {})
+        return out
+
+    def apply(self, doc: dict[str, Any]) -> None:
+        """Arranca, para o reinicia plugins según el perfil aplicado (`document` verificado por profile.Applier)."""
+        plugins = doc.get("plugins") or {}
+        ref = f"profile-r{doc['revision']}-{hashlib.sha256(profile.canonical(plugins)).hexdigest()[:12]}"
+        with self.lock:
+            self.agent.producer = {**self.agent.producer, "config_ref": ref}
+            self.agent.emit("config.change", {"revision": doc["revision"], "config_ref": ref}, None)
+            for name, conf in self.effective(plugins).items():
+                current = self.plugins.get(name)
+                if current is not None and current.conf == conf:
+                    continue
+                if current is not None:
+                    current.stop()
+                    del self.plugins[name]
+                if conf["enabled"]:
+                    self.plugins[name] = Plugin(self, name, conf)
+
+    def status(self) -> dict[str, dict[str, Any]]:
+        out = {name: {"state": "desactivado", "pid": None, "restarts": 0, "port": None}
+               for name in self.manifest["plugins"]}
+        for name, p in list(self.plugins.items()):
+            out[name] = p.status()
+        return out
+
+    def health(self) -> dict[str, dict[str, Any]]:
+        return {name: {"state": s["state"], "restarts": s["restarts"]} for name, s in self.status().items()}
+
+    def stop(self) -> None:
+        with self.lock:
+            for p in self.plugins.values():
+                p.stop()
+            self.plugins.clear()
+
+
+# -- lado plugin: proceso aislado que sólo escribe líneas JSON en su salida -------------------------
+def _limit_resources() -> None:
+    import resource
+    for res, value in ((resource.RLIMIT_AS, MEM_LIMIT), (resource.RLIMIT_NOFILE, FD_LIMIT)):
+        soft, hard = resource.getrlimit(res)
+        cap = value if hard == resource.RLIM_INFINITY else min(value, hard)
+        resource.setrlimit(res, (cap, hard))
+
+
+def plugin_main(a: argparse.Namespace) -> None:
+    import listener
+    _limit_resources()
+    out_lock = threading.Lock()
+
+    def send(msg: dict[str, Any]) -> None:
+        line = (json.dumps(msg, separators=(",", ":")) + "\n").encode()
+        with out_lock:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+
+    def emit(kind: str, data: dict[str, Any], session: Optional[str], parent: Optional[str] = None) -> str:
+        ref = str(uuid.uuid4())
+        send({"kind": kind, "data": data, "session": session, "parent": parent, "ref": ref})
+        return ref
+
+    def pulse() -> None:
+        while True:
+            send({"tick": 1})
+            time.sleep(TICK_S)
+
+    def orphan_guard() -> None:   # sin supervisor (stdin cerrado), el plugin no sigue solo
+        sys.stdin.buffer.read()
+        os._exit(0)
+
+    tls = listener.tls_context(a.tls_cert, a.tls_key) if a.tls_cert else None
+    srv = listener.serve(a.host, a.port, emit, tls)
+    threading.Thread(target=pulse, daemon=True).start()
+    threading.Thread(target=orphan_guard, daemon=True).start()
+    try:
+        srv.serve_forever()
+    except BrokenPipeError:
+        os._exit(0)
+
+
+def run_main(a: argparse.Namespace, ap: argparse.ArgumentParser) -> None:
+    from agent import Agent, on_encrypted_volume
+    if not (a.allow_unencrypted_queue or on_encrypted_volume(a.queue)):
+        ap.error(f"la cola {a.queue} no está en un volumen cifrado (dm-crypt)")
+    if a.host not in ("127.0.0.1", "::1") and not (a.tls_cert and a.tls_key):
+        ap.error("fuera de loopback el sensor exige --tls-cert y --tls-key para el plugin TLS")
+    import enroll
+    agent = Agent(a.queue, tenant_id=a.tenant, sensor_id=a.sensor)
+    agent.start_heartbeat()
+    agent.start_delivery(enroll.sender(a.collector, a.sensor_dir))
+    sup = Supervisor(agent, a.host, a.tls_cert, a.tls_key)
+    applier = profile.Applier(Path(a.sensor_dir), a.tenant, a.sensor, enroll.profile_key(Path(a.sensor_dir)),
+                              sup.manifest)
+    if applier.applied():
+        sup.apply(applier.applied())
+    while True:
+        try:
+            state, rev = enroll.sync_profile(a.collector, Path(a.sensor_dir), applier)
+            if state == "applied":
+                sup.apply(applier.applied())
+                log.info("perfil r%s aplicado", rev)
+            elif state == "error":
+                log.warning("perfil r%s rechazado", rev)
+        except enroll.DeliveryError as e:
+            log.warning("sin buzón: %s", e)
+        time.sleep(a.poll_s)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("plugin", help="(interno) un plugin aislado; lo lanza el supervisor")
+    p.add_argument("--name", required=True)
+    p.add_argument("--host", required=True)
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--tls-cert")
+    p.add_argument("--tls-key")
+    r = sub.add_parser("run", help="supervisor: perfil del buzón, plugins aislados, cola y entrega")
+    r.add_argument("--queue", required=True)
+    r.add_argument("--tenant", required=True)
+    r.add_argument("--sensor", required=True)
+    r.add_argument("--collector", required=True)
+    r.add_argument("--sensor-dir", required=True)
+    r.add_argument("--host", default="127.0.0.1")
+    r.add_argument("--tls-cert")
+    r.add_argument("--tls-key")
+    r.add_argument("--poll-s", type=float, default=30.0)
+    r.add_argument("--allow-unencrypted-queue", action="store_true")
+    a = ap.parse_args()
+    if a.cmd == "plugin":
+        plugin_main(a)
+    else:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+        run_main(a, ap)
+
+
+if __name__ == "__main__":
+    main()

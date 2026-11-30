@@ -4,19 +4,65 @@
     "http-basic": {
       "label": "HTTP con autenticación Basic (siempre 401)",
       "fields": {
-        "enabled": {"type": "bool", "label": "Activo"},
-        "port": {"type": "int", "min": 1, "max": 65535, "label": "Puerto"},
-        "capture": {"type": "enum", "values": ["it-minimo"], "label": "Perfil de captura"},
-        "max_events_per_s": {"type": "int", "min": 1, "max": 1000, "label": "Cuota de eventos por segundo"}
+        "enabled": {
+          "type": "bool",
+          "label": "Activo",
+          "default": false
+        },
+        "port": {
+          "type": "int",
+          "min": 1,
+          "max": 65535,
+          "label": "Puerto",
+          "default": 8080
+        },
+        "capture": {
+          "type": "enum",
+          "values": [
+            "it-minimo"
+          ],
+          "label": "Perfil de captura",
+          "default": "it-minimo"
+        },
+        "max_events_per_s": {
+          "type": "int",
+          "min": 1,
+          "max": 1000,
+          "label": "Cuota de eventos por segundo",
+          "default": 100
+        }
       }
     },
     "http-basic-tls": {
       "label": "HTTPS con autenticación Basic (siempre 401)",
       "fields": {
-        "enabled": {"type": "bool", "label": "Activo"},
-        "port": {"type": "int", "min": 1, "max": 65535, "label": "Puerto"},
-        "capture": {"type": "enum", "values": ["it-minimo"], "label": "Perfil de captura"},
-        "max_events_per_s": {"type": "int", "min": 1, "max": 1000, "label": "Cuota de eventos por segundo"}
+        "enabled": {
+          "type": "bool",
+          "label": "Activo",
+          "default": false
+        },
+        "port": {
+          "type": "int",
+          "min": 1,
+          "max": 65535,
+          "label": "Puerto",
+          "default": 8443
+        },
+        "capture": {
+          "type": "enum",
+          "values": [
+            "it-minimo"
+          ],
+          "label": "Perfil de captura",
+          "default": "it-minimo"
+        },
+        "max_events_per_s": {
+          "type": "int",
+          "min": 1,
+          "max": 1000,
+          "label": "Cuota de eventos por segundo",
+          "default": 100
+        }
       }
     }
   }
