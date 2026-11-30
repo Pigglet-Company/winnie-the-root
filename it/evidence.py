@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 import case
 import contract
 from agent import rfc3339
-from store import POLICY, Store, canonical, verify_receipt
+from store import POLICY, Store, canonical, key_id, verify_receipt
 
 FORMAT = "evidence/1"
 EXPORTER = "winnie-it-evidence/1"
@@ -62,13 +62,17 @@ comprometido.
 """
 
 
+# Lo que el custodio exige al receptor de una copia entregada, que escapa al borrado del proveedor.
+RECIPIENT_OBLIGATIONS = [
+    "conservar el paquete sólo para la finalidad declarada y el plazo que el receptor pacte y documente",
+    "no redistribuirlo fuera de esa finalidad; registrar a quién lo entrega (continuar la cadena de custodia)",
+    "borrarlo al terminar la finalidad y confirmarlo al custodio si lo pide",
+    "protegerlo como dato de máxima sensibilidad: puede contener credenciales de terceros",
+]
+
+
 class EvidenceError(ValueError):
     pass
-
-
-def key_id(public_key: Ed25519PublicKey) -> str:
-    raw = public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    return "ed25519:" + hashlib.sha256(raw).hexdigest()[:16]
 
 
 def _b64(public_key: Ed25519PublicKey) -> str:
@@ -123,11 +127,20 @@ def read_original(st: Store, tenant: str, case_id: str, event_id: str, actor: st
     """Bytes exactos de un original del caso con su recibo. La lectura queda anotada antes de salir."""
     purpose = _text(purpose, "purpose_required")
     with st.connect() as c, c.transaction():
-        _, rows = case.originals(c, tenant, case_id, event_id)
+        meta, rows = case.originals(c, tenant, case_id, event_id)
         if not rows:
-            raise case.CaseError("not_found")
-        r = rows[0]
-        _log(c, st.now(), tenant, case_id, actor, role, "raw.read", purpose, event_id, "allowed")
+            if case.tombstones(c, tenant, meta["sensor_id"], meta["cut"], event_id):
+                _log(c, st.now(), tenant, case_id, actor, role, "raw.read", purpose, event_id, "expired")
+                gone = True
+            else:
+                raise case.CaseError("not_found")
+        else:
+            gone = False
+        if not gone:
+            r = rows[0]
+            _log(c, st.now(), tenant, case_id, actor, role, "raw.read", purpose, event_id, "allowed")
+    if gone:
+        raise EvidenceError("expired")
     return {"event_id": event_id, "original_b64": base64.b64encode(r["raw"]).decode(),
             "raw_sha256": r["env"]["raw_sha256"], "receipt": r["receipt"]}
 
@@ -191,6 +204,9 @@ def _report(view: dict[str, Any], caveats: list[dict[str, Any]], ref: dict[str, 
     lines += [f"- {c['axis']}: {c['detail']} [{refs(c['evidence'])}]" for c in caveats] or ["- ninguna"]
     if view["huecos"]:
         lines.append("- identidad y actividad durante el silencio indeterminadas")
+    lines += ["", "## Originales caducados", ""]
+    lines += [f"- `{x['event_id']}` recibido {x['received_at']}: {x['reason']}; raw_sha256 {x['raw_sha256']}"
+              for x in view["expired"]] or ["- ninguno"]
     lines += ["", "## Artefactos", "", f"- {view['artifacts']['state']}", "",
               "Clases no instrumentadas en el piloto IT: artefactos, input de terminal y ficheros.", ""]
     return "\n".join(lines).encode()
@@ -274,7 +290,8 @@ def export(st: Store, tenant: str, case_id: str, custodian: Ed25519PrivateKey, r
         manifest = {
             "format": FORMAT, "exporter": EXPORTER, "export_id": export_id, "tenant_id": tenant, "case_id": case_id,
             "issuer": actor, "key_id": kid, "purpose": purpose, "recipient": recipient, "scope": "case",
-            "mode": "complete", "missing": [],
+            "mode": "partial" if view["expired"] else "complete", "missing": view["expired"],
+            "recipient_obligations": RECIPIENT_OBLIGATIONS,
             "omitted": [{"class": "artifacts", "reason": view["artifacts"]["state"]}],
             "rules_revision": view["rules_revision"], "caveats": caveats,
             "watermark": {"cut": view["cut"], "originals": len(rows), "commit_xmin": commit_xmin,
@@ -298,7 +315,7 @@ def export(st: Store, tenant: str, case_id: str, custodian: Ed25519PrivateKey, r
                   (tenant, export_id, case_id, actor, now, purpose, recipient, expires_at, kid, digest, archive))
         _log(c, now, tenant, case_id, actor, role, "export.create", purpose, export_id, "allowed", digest, recipient)
     return {"export_id": export_id, "case_id": case_id, "manifest_sha256": digest, "key_id": kid,
-            "expires_at": rfc3339(expires_at), "bytes": len(archive), "mode": "complete", "archive": archive}
+            "expires_at": rfc3339(expires_at), "bytes": len(archive), "mode": manifest["mode"], "archive": archive}
 
 
 def deliver(st: Store, tenant: str, export_id: str, actor: str, role: str, purpose: Any,

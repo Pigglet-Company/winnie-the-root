@@ -106,6 +106,39 @@ ensayos del diseño §10 sobre DEMO-1:
 Límites v1: una clave por papel, sin historial de rotaciones; de los perfiles viaja el digest, no
 el documento; el binario del verificador se comprueba aparte con la raíz de distribución (H04).
 
-Pendiente (H03d): caducidad con registro de borrados y modo parcial generado por el sistema. Paso humano:
-navegación alerta → original, descarga del paquete y verificación por un tercero en otra máquina en la
-revisión del PR.
+## H03d · caducidad, copias bajo control y restauración
+
+`it/retention.py` lleva el inventario de clases (cada tabla con responsable, plazo y acción) y el job de
+caducidad, que el colector ejecuta cada hora (`retention.expire`; también `python3 it/retention.py expire`).
+Cada borrado y cada revocación deja una lápida en el registro de borrados, encadenada y firmada con la clave
+del colector (la gestión firma sus revocaciones con su propia clave, `--journal-key`; al restaurar se dan
+ambas públicas). `tests/test_it_retention.py`:
+
+| Ensayo | Resultado |
+|---|---|
+| Toda tabla del esquema figura en el inventario con clase, responsable y plazo | OK (original 7 d, descarga del paquete hasta su caducidad, backup 7 d) |
+| Antes de 7 d no caduca nada | 7 originales siguen |
+| T0+7 d: los 7 originales de DEMO-1 caducan | el caso conserva las 7 referencias como lápidas (ID, recepción, `raw_sha256`, recibo, motivo); el original autorizado responde «expired» y queda en la custodia; repetir el job no borra nada más |
+| Registro de borrados alterado o sin su comienzo | rechazado |
+| Exportación después de la caducidad (caso con un original posterior) | `partial`, `missing` con los 7 caducados; el verificador da 2 con salvedad de cobertura por cada referencia caducada |
+| Descarga del paquete tras su caducidad | `archive` vaciado |
+| Caducidad en cada copia (`retention.copies`) | almacén «al día», backup y descarga «borrada» (el fichero ya no existe), copia entregada «fuera del control del proveedor» con las obligaciones del receptor, también en el manifiesto |
+| Restauración con la clave X25519 del cliente de un backup anterior a la caducidad y a una revocación | en una sola transacción: carga, reaplica los 7 borrados y la revocación, pasa el job; las referencias del caso quedan como lápidas |
+| Revocación, reingreso con otro certificado, backup y restauración | el certificado revocado sigue revocado y el del reingreso sigue vigente |
+| Dos anotaciones caducadas, restauración y nota nueva; segunda restauración con ese registro | la nota nueva sobrevive: no reutiliza el identificador de una borrada |
+| Restauración con otra clave o con el registro alterado | rechazada; el destino queda vacío |
+| Backup cifrado por tenant | sin texto de los originales ni sus IDs en claro; el fichero se crea después de su registro y se borra después del commit de su caducidad |
+| Cola del sensor (`tests/test_it_agent.py`): lo apartado tras 7 d desde la observación | borrado; lo pendiente sigue en cola |
+
+Límites v1: no hay bloqueo por caso (el diseño lo prevé para las capturas de evidencia, que el piloto IT
+no recoge); restaurar en un destino con otros tenants puede chocar en los IDs secuenciales y entonces se
+revierte entera; un backup puede retener un original hasta 7 d más allá de su plazo, y el registro lo
+vuelve a borrar al restaurar. El registro de borrados vive en el almacén y no viaja en los backups: quien
+restaura debe traerlo de la copia protegida (p. ej. la réplica de auditoría); con un prefijo antiguo pero
+íntegro la restauración sólo comprueba que cubre el backup, no que sea el último. Las aristas del grafo se
+derivan al leer, así que no persisten tras la caducidad: las referencias del caso resuelven como lápidas.
+Los logs de servicio van a stdout/journald y su plazo (30 d) lo fija el host, no este job; no copian
+originales ni credenciales.
+
+Paso humano pendiente: navegación alerta → original, descarga del paquete y verificación por un tercero en
+otra máquina, y una restauración con la clave real del cliente, en la revisión del PR.

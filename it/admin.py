@@ -8,7 +8,8 @@ petición. Un objeto de otro tenant responde igual que uno inexistente. Escribir
 Cada acción, permitida o denegada, queda en el rastro de administración.
 
     python3 it/admin.py --dsn … --jwks jwks.json --issuer https://idp --audience winnie-admin \\
-        --tls-cert admin.crt --tls-key admin.key --pin <sha256 del colector> --port 9444
+        --tls-cert admin.crt --tls-key admin.key --pin <sha256 del colector> --port 9444 \\
+        --journal-key gestion-registro.pem
 """
 from __future__ import annotations
 
@@ -480,6 +481,9 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9444)
     ap.add_argument("--profile-key", help="clave privada Ed25519 (PEM) con la que se firman los perfiles")
+    ap.add_argument("--journal-key", required=True,
+                    help="clave privada Ed25519 (PEM) propia de la gestión que firma sus revocaciones en el "
+                         "registro de borrados; su pública se da, junto a la del colector, al restaurar")
     ap.add_argument("--custodian-key", help="clave privada Ed25519 (PEM) del custodio para evidence/1")
     ap.add_argument("--receipt-pub", help="clave pública (PEM) de recibos del colector")
     ap.add_argument("--tls-cert")
@@ -492,12 +496,16 @@ def main() -> None:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2
         tls.load_cert_chain(a.tls_cert, a.tls_key)
-    from store import new_signing_key   # la API no firma recibos; Store lo pide para ingerir
-    st = Store(a.dsn, "admin", new_signing_key())
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    with open(a.journal_key, "rb") as f:   # la API no firma recibos: la clave sólo firma revocaciones
+        jkey = serialization.load_pem_private_key(f.read(), None)
+    if not isinstance(jkey, Ed25519PrivateKey):
+        ap.error("--journal-key debe ser Ed25519")
+    st = Store(a.dsn, "admin", jkey)
     st.migrate()
     with open(a.jwks) as f:
         verifier = Verifier(json.load(f), issuer=a.issuer, audience=a.audience)
-    from cryptography.hazmat.primitives import serialization
 
     def private(path, what):
         if not path:

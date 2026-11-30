@@ -91,6 +91,20 @@ class AgentTest(unittest.TestCase):
         a.settle([{"event_id": i["event_id"], "result": "rejected", "reason": "x"} for i in a.batch()])
         self.assertIsNone(a.emit("auth.result", AUTH, "A"), "lo apartado sigue ocupando disco")
 
+    def test_items_set_aside_expire_with_the_original_term_and_queued_items_stay(self):
+        a = self.agent()
+        a.emit("auth.result", AUTH, "A")
+        kept = a.emit("auth.result", AUTH, "A")
+        a.settle([{"event_id": i["event_id"], "result": "rejected", "reason": "x"} for i in a.batch()
+                  if i["event_id"] != kept])
+        self.clock.now = T0 + timedelta(days=7)
+        a.heartbeat()
+        self.assertEqual(a.state()["held"], 1, "antes del plazo lo apartado sigue")
+        self.clock.now = T0 + timedelta(days=7, seconds=1)
+        a.heartbeat()
+        s = a.state()
+        self.assertEqual((s["held"], s["queued"]), (0, 3), "caduca lo apartado; lo pendiente (y los latidos) siguen")
+
     def test_counters_belong_to_their_boot(self):
         a = self.agent()
         a.emit("auth.result", AUTH, "A")

@@ -103,6 +103,19 @@ CREATE TABLE IF NOT EXISTS exports (
   key_id text NOT NULL, manifest_sha256 text NOT NULL, archive bytea NOT NULL,
   PRIMARY KEY (tenant_id, export_id), FOREIGN KEY (tenant_id, case_id) REFERENCES cases
 );
+-- Registro de borrados (H03d): lápidas mínimas encadenadas y firmadas; se conserva fuera de los backups y
+-- se reaplica al restaurar antes de servir.
+CREATE TABLE IF NOT EXISTS deletion_journal (
+  tenant_id text NOT NULL, n bigint NOT NULL, at text NOT NULL, class text NOT NULL, "table" text NOT NULL,
+  key jsonb NOT NULL, object text NOT NULL, reason text NOT NULL, tombstone jsonb NOT NULL,
+  prev_sha256 text NOT NULL, entry_sha256 text NOT NULL, key_id text NOT NULL, sig text NOT NULL,
+  PRIMARY KEY (tenant_id, n)
+);
+CREATE TABLE IF NOT EXISTS backups (
+  tenant_id text NOT NULL, backup_id uuid PRIMARY KEY, created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL, path text NOT NULL, sha256 text NOT NULL, journal_n bigint NOT NULL,
+  deleted_at timestamptz
+);
 CREATE TABLE IF NOT EXISTS rejections (
   tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
   n bigint NOT NULL, PRIMARY KEY (tenant_id, sensor_id, reason, producer_version)
@@ -112,6 +125,26 @@ CREATE TABLE IF NOT EXISTS rejections (
 
 def new_signing_key() -> Ed25519PrivateKey:
     return Ed25519PrivateKey.generate()
+
+
+def key_id(public_key: Ed25519PublicKey) -> str:
+    raw = public_key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return "ed25519:" + hashlib.sha256(raw).hexdigest()[:16]
+
+
+JOURNAL_FIELDS = ("tenant_id", "n", "at", "class", "table", "key", "object", "reason", "tombstone", "prev_sha256")
+
+
+def journal_digest(entry: dict[str, Any]) -> str:
+    """Huella de una entrada del registro de borrados: cubre su contenido y la entrada anterior."""
+    return hashlib.sha256(canonical({k: entry[k] for k in JOURNAL_FIELDS}).encode()).hexdigest()
+
+
+def insert_journal(c: psycopg.Connection, e: dict[str, Any]) -> None:
+    """Escribe una entrada ya firmada del registro de borrados."""
+    c.execute("INSERT INTO deletion_journal VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+              (e["tenant_id"], e["n"], e["at"], e["class"], e["table"], Jsonb(e["key"]), e["object"], e["reason"],
+               Jsonb(e["tombstone"]), e["prev_sha256"], e["entry_sha256"], e["key_id"], e["sig"]))
 
 
 def canonical(obj: Any) -> str:
@@ -347,10 +380,30 @@ class Store:
             return True
 
     def revoke(self, tenant_id: str, sensor_id: str) -> int:
-        """Revoca todos los certificados vigentes del sensor; efecto en la siguiente petición."""
-        with self.connect() as c:
-            return c.execute("""UPDATE sensor_certs SET revoked_at=%s WHERE tenant_id=%s AND sensor_id=%s
-                                AND revoked_at IS NULL""", (self.now(), tenant_id, sensor_id)).rowcount
+        """Revoca todos los certificados vigentes del sensor; efecto en la siguiente petición. La revocación
+        queda en el registro de borrados para reaplicarla si se restaura una copia anterior."""
+        with self.connect() as c, c.transaction():
+            serials = sorted(r[0] for r in c.execute("""UPDATE sensor_certs SET revoked_at=%s
+                                 WHERE tenant_id=%s AND sensor_id=%s AND revoked_at IS NULL RETURNING serial""",
+                                                     (self.now(), tenant_id, sensor_id)))
+            if serials:   # por serie: reaplicarla no toca un reingreso posterior
+                self.journal_append(c, tenant_id, "revocación", "sensor_certs",
+                                    {"sensor_id": sensor_id, "serials": serials}, "revocación del sensor", {})
+            return len(serials)
+
+    def journal_append(self, c: psycopg.Connection, tenant_id: str, klass: str, table: str, key: dict[str, Any],
+                       reason: str, tombstone: dict[str, Any], at: datetime | None = None) -> None:
+        """Añade una lápida al registro de borrados del tenant, encadenada a la anterior y firmada."""
+        self._lock(c, "journal", tenant_id)
+        last = c.execute("""SELECT n, entry_sha256 FROM deletion_journal WHERE tenant_id=%s
+                            ORDER BY n DESC LIMIT 1""", (tenant_id,)).fetchone()
+        entry = {"tenant_id": tenant_id, "n": (last[0] if last else 0) + 1, "at": rfc3339(at or self.now()),
+                 "class": klass, "table": table, "key": key,
+                 "object": table + "/" + ":".join(str(v) for v in key.values()), "reason": reason,
+                 "tombstone": tombstone, "prev_sha256": last[1] if last else "0" * 64}
+        digest = journal_digest(entry)
+        insert_journal(c, entry | {"entry_sha256": digest, "key_id": key_id(self.public_key()),
+                                   "sig": base64.b64encode(self.key.sign(digest.encode())).decode()})
 
     def cert_active(self, serial: str, tenant_id: str, sensor_id: str) -> bool:
         with self.connect() as c:

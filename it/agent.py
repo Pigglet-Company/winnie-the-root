@@ -21,7 +21,7 @@ import os
 import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -34,6 +34,7 @@ MAX_ITEMS = 100
 MAX_BATCH_BYTES = 1024 * 1024
 MAX_QUEUE_BYTES = 256 * 1024 * 1024
 HEARTBEAT_S = 10
+HELD_TTL = timedelta(days=7)   # lo apartado guarda el original: mismo plazo (diseño §10)
 PRODUCER = {"producer": "it-http-listener", "version": "1.0.0", "build": "dev", "config_ref": "it-minimo-v1"}
 COUNTERS = ("produced", "acked", "duplicate", "rejected", "conflict", "lost", "discarded")
 UNKNOWN_CLOCK = {"state": "unknown", "offset_ms": None, "uncertainty_ms": None, "source": None}
@@ -148,6 +149,7 @@ class Agent:
         return True
 
     def heartbeat(self) -> Optional[str]:
+        self.expire_held()
         s = self.state()
         data = {"period_s": HEARTBEAT_S, **{k: s[k] for k in (*COUNTERS, "queued", "queued_bytes", "lost_unknown")}}
         if self.health is not None:
@@ -233,13 +235,24 @@ class Agent:
                                        (res, str(r.get("reason", ""))[:64], eid)).rowcount:
                         self._bump(res)
 
+    def expire_held(self) -> int:
+        """Lo apartado (rechazado, conflicto) guarda el original: caduca con su plazo, 7 d desde la
+        observación (diseño §10). Lo pendiente no caduca aquí: o se entrega o cuenta como pérdida."""
+        limit = rfc3339(self.now() - HELD_TTL)
+        with self.lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            return self.db.execute("""DELETE FROM queue WHERE status IN ('rejected', 'conflict')
+                                      AND julianday(json_extract(envelope, '$.observed_at')) < julianday(?)""",
+                                   (limit,)).rowcount
+
     # -- estado ------------------------------------------------------------------------------
     def state(self) -> dict[str, Any]:
         with self.lock:
             c = dict(self.db.execute("SELECT name, value FROM counters WHERE boot_id=?", (self.boot_id,)))
             queued = self.db.execute("SELECT count(*) FROM queue WHERE status='queued'").fetchone()[0]
             used = self._queued_bytes()
-        return {**c, "queued": queued, "queued_bytes": used, "lost_unknown": self.loss_unknown,
+            held = self.db.execute("SELECT count(*) FROM queue WHERE status<>'queued'").fetchone()[0]
+        return {**c, "queued": queued, "held": held, "queued_bytes": used, "lost_unknown": self.loss_unknown,
                 "boot_id": self.boot_id, "sequence": self.seq}
 
     def _bump(self, name: str) -> None:

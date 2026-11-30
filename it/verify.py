@@ -315,9 +315,13 @@ def _traceability(rep: Report, files: dict[str, bytes], manifest: dict[str, Any]
             rep.fail(tr, "el original no coincide con raw_sha256 del recibo", path=path, event_id=eid)
     for eid in acq.keys() - by_event.keys():
         rep.fail(tr, "adquisición sin recibo", path="receipts.ndjson", event_id=eid)
-    for eid in missing.keys() - by_event.keys():
-        rep.fail(tr, "ausencia declarada de un original sin recibo en el paquete", path="manifest.json",
-                 event_id=eid)
+    for eid in sorted(missing.keys() - by_event.keys()):
+        if manifest["mode"] == "partial":   # caducado con su recibo: sólo queda la referencia (lápida)
+            rep.caveat("coverage", f"referencia caducada sin original ni recibo: {missing[eid].get('reason')}",
+                       event_id=eid, evidence=[eid])
+        else:
+            rep.fail(tr, "ausencia declarada de un original sin recibo en el paquete", path="manifest.json",
+                     event_id=eid)
     if manifest["mode"] == "complete" and missing:
         rep.fail("coverage", "paquete completo con ausencias declaradas", path="manifest.json")
     extra_raw = {p[4:-5] for p in files if p.startswith("raw/")} - acq.keys()

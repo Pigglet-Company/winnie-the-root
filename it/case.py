@@ -95,6 +95,21 @@ def _received_by_cut(c: Any, tenant: str, sensor: str, cut: datetime,
     return out
 
 
+def tombstones(c: Any, tenant: str, sensor: str, cut: datetime,
+               event_id: str | None = None) -> list[dict[str, Any]]:
+    """Originales del caso ya caducados: la lápida mínima del registro de borrados (mismo criterio de
+    selección que `_received_by_cut`), para que la referencia siga resolviendo."""
+    rows = c.execute("""SELECT tombstone, reason FROM deletion_journal
+                        WHERE tenant_id=%s AND class='original' AND (
+                          (tombstone->>'sensor_id' = %s AND tombstone->>'kind' <> %s) OR
+                          (tombstone->>'kind' = %s AND tombstone->>'origin' = 'watchdog'
+                           AND tombstone->>'about' = %s))
+                        AND (%s::text IS NULL OR tombstone->>'event_id' = %s) ORDER BY n""",
+                     (tenant, sensor, VISIBILITY, VISIBILITY, sensor, event_id, event_id)).fetchall()
+    return [{k: t[k] for k in ("event_id", "received_at", "raw_sha256", "receipt_id")} | {"reason": reason}
+            for t, reason in rows if parse_ts(t["received_at"]) <= cut]
+
+
 def originals(c: Any, tenant: str, case_id: str,
               event_id: str | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """El caso y sus originales al corte (o sólo `event_id`), con bytes, adquisición y recibo, dentro
@@ -260,12 +275,13 @@ def reconstruct(st: Store, tenant: str, case_id: str, inferred: bool = False, gr
     with nullcontext(conn) if conn is not None else st.connect() as c:
         sensor, cut, revision = _case(c, tenant, case_id)
         rows = _received_by_cut(c, tenant, sensor, cut)
+        expired = tombstones(c, tenant, sensor, cut)
         decisions = _notes(c, tenant, case_id, "decision")
         notes = _notes(c, tenant, case_id, "inference") if inferred and graph else []
     sessions, huecos = _sessions(rows), _huecos(rows)
     out = {"case_id": case_id, "sensor_id": sensor, "cut": rfc3339(cut), "rules_revision": revision,
            "events": [_event(r) for r in rows], "sessions": [_public(s) for s in sessions],
-           "huecos": [_public(h) for h in huecos], "decisions": decisions,
+           "huecos": [_public(h) for h in huecos], "decisions": decisions, "expired": expired,
            # El piloto IT no recoge artefactos: la ausencia se dice, no se deja en blanco.
            "artifacts": {"collected": [], "state": "ningún artefacto recogido"}}
     if graph:

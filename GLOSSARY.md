@@ -238,3 +238,27 @@ _Avoid_: descarga, envío
 **Raíz de confianza**:
 Las claves públicas del custodio y de recibos del colector que el tercero recibe por otro canal y con las que verifica una exportación. Las copias que viajan dentro del paquete no cuentan.
 _Avoid_: certificado, clave del ZIP
+
+**Caducidad**:
+El fin del plazo de conservación de una clase de dato. Al llegar, el dato se borra de toda copia bajo control y queda su lápida.
+_Avoid_: purga, archivado
+
+**Lápida**:
+Lo mínimo que queda de un dato caducado para que sus referencias sigan resolviendo: identificador, hora de recepción y huellas, nunca el contenido.
+_Avoid_: tombstone, registro borrado
+
+**Registro de borrados**:
+La lista encadenada y firmada de lápidas y revocaciones de un tenant. Se guarda aparte de los backups y se vuelve a aplicar al restaurar, antes de servir.
+_Avoid_: journal (a secas), log de borrado
+
+**Copia bajo control**:
+Cada lugar donde el proveedor guarda datos del tenant (almacén, backup, descarga de una exportación) y en el que puede confirmar la caducidad.
+_Avoid_: réplica
+
+**Copia entregada**:
+Una exportación ya entregada: sale del control del proveedor y su conservación es asunto del receptor, que asume sus obligaciones (finalidad, plazo, borrado y registro de a quién la pasa).
+_Avoid_: copia externa (a secas)
+
+**Paquete parcial**:
+Una exportación que declara los originales del caso que ya no contiene, con su motivo; cada ausencia declarada es una salvedad de cobertura, no un fallo.
+_Avoid_: paquete incompleto, paquete truncado

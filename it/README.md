@@ -99,14 +99,24 @@ declara watermark (corte, última recepción, originales y `commit_xmin` de la i
 reglas, omisiones (artefactos) y **salvedades** (reloj, cobertura). Un original cuyo ID no sirve como
 nombre de miembro bloquea el sellado. La **entrega** (`POST …/exports/{export_id}/delivery` con `purpose`
 en el cuerpo, `raw.export` + MFA) anota el hash del manifiesto; una exportación caducada responde 410.
-El paquete sellado se guarda en `exports` sólo hasta su caducidad de descarga (el borrado llega con
-H03d). Todo intento, permitido o denegado, queda además en `admin_actions`.
+El paquete sellado se guarda en `exports` sólo hasta su caducidad de descarga. Todo intento, permitido o denegado, queda además en `admin_actions`.
 
 Verificación offline (`verify.py`, H03c): un tercero comprueba el paquete sin el sistema, con
 `python3 -I it/verify.py paquete.zip --export-key custodio.pem --receipt-key colector.pem`. Rechaza rutas
 absolutas, traversal, enlaces, duplicados, expansión excesiva y miembros no listados; verifica la firma con la
 raíz externa, bytes y SHA-256, recibos, enlaces original → adquisición → recibo, la proyección recalculada,
 el watermark y que las salvedades derivadas estén declaradas. Sale con 0, 2 (salvedades) o 1 (fallo).
+
+Caducidad (`retention.py`, H03d): un inventario da a cada tabla clase, responsable, plazo y acción; el
+colector aplica los plazos cada hora y deja una **lápida** por borrado en el **registro de borrados**,
+encadenado y firmado (el colector con su clave; la gestión con la suya, `--journal-key`, y
+`collector.py revoke` con `--receipt-key`). Cada revocación nombra los certificados que revoca, así que
+reaplicarla no toca un reingreso posterior. El sensor borra a los 7 d lo que tiene apartado (rechazado o en
+conflicto) con su original. Un caso con originales caducados conserva sus
+referencias y su exportación es un **paquete parcial**. `retention.backup` cifra la copia del tenant con la
+clave X25519 del cliente; `retention.restore` la carga, reaplica borrados y revocaciones del registro
+verificado y vuelve a pasar el job en una sola transacción. `retention.copies` confirma la caducidad en cada
+copia bajo control y lista las copias entregadas con las obligaciones del receptor.
 
 Aceptación de extremo a extremo y límites medidos: [acceptance/H01](../acceptance/H01/README.md);
 caso DEMO-1: [acceptance/H03](../acceptance/H03/README.md).
