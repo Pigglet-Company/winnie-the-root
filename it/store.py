@@ -207,6 +207,13 @@ class Store:
         with self.connect() as c:
             c.execute("INSERT INTO sensor_certs VALUES (%s,%s,%s,%s,NULL)", (serial, tenant_id, sensor_id, not_after))
 
+    def replace_cert(self, old_serial: str, serial: str, tenant_id: str, sensor_id: str, not_after: datetime) -> None:
+        """Renovación: el nuevo y la retirada del anterior en una transacción."""
+        with self.connect() as c:
+            c.execute("UPDATE sensor_certs SET revoked_at=%s WHERE serial=%s AND revoked_at IS NULL",
+                      (self.now(), old_serial))
+            c.execute("INSERT INTO sensor_certs VALUES (%s,%s,%s,%s,NULL)", (serial, tenant_id, sensor_id, not_after))
+
     def revoke(self, tenant_id: str, sensor_id: str) -> int:
         """Revoca todos los certificados vigentes del sensor; efecto en la siguiente petición."""
         with self.connect() as c:

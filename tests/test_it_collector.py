@@ -1,5 +1,6 @@
 """Colector IT con mTLS y alta inicial (H01; diseño §9 «Salud y control», «Frontera de persistencia»)."""
 import http.client
+import json
 import ssl
 import tempfile
 import threading
@@ -39,6 +40,12 @@ class CollectorTest(unittest.TestCase):
     def enrolled(self, sensor="S1"):
         token = self.store.create_token("T1", sensor)
         d = self.dir / sensor
+        enroll.enroll(self.url, token, self.pin, d)
+        return d
+
+    def enrolled_as(self, tenant, sensor):
+        token = self.store.create_token(tenant, sensor)
+        d = self.dir / f"{tenant}-{sensor}"
         enroll.enroll(self.url, token, self.pin, d)
         return d
 
@@ -130,6 +137,58 @@ class CollectorTest(unittest.TestCase):
         t = time.monotonic()
         self.enrolled()
         self.assertLess(time.monotonic() - t, 5)
+
+    def test_renewal_issues_a_new_certificate_and_retires_the_previous_one(self):
+        import shutil
+        d = self.enrolled()
+        old = self.dir / "old"
+        shutil.copytree(d, old)
+        enroll.renew(self.url, d)
+        self.assertNotEqual((d / "sensor.crt").read_bytes(), (old / "sensor.crt").read_bytes())
+        a = self.agent()
+        a.emit("auth.result", AUTH, "A")
+        with self.assertRaises(enroll.DeliveryError):
+            a.deliver(enroll.sender(self.url, old))
+        self.assertEqual(a.deliver(enroll.sender(self.url, d))[0]["result"], "accepted")
+
+    def test_a_revoked_sensor_cannot_renew(self):
+        d = self.enrolled()
+        self.store.revoke("T1", "S1")
+        with self.assertRaises(enroll.EnrollError):
+            enroll.renew(self.url, d)
+
+    def test_revocation_applies_to_the_next_batch_on_an_open_connection(self):
+        d = self.enrolled()
+        a = self.agent()
+        c = http.client.HTTPSConnection("localhost", self.srv.server_address[1],
+                                        context=enroll.client_context(d), timeout=5)
+        self.addCleanup(c.close)
+
+        def post():
+            a.emit("auth.result", AUTH, "A")
+            c.request("POST", "/v1/batches", body=json.dumps({"items": a.batch()}),
+                      headers={"Content-Type": "application/json"})
+            r = c.getresponse()
+            r.read()
+            return r.status
+        self.assertEqual(post(), 200)
+        self.assertIsNotNone(c.sock, "la conexión TLS sigue abierta: el siguiente lote va por ella")
+        self.store.revoke("T1", "S1")
+        self.assertEqual(post(), 403)
+
+    def test_two_tenants_with_the_same_sensor_id_are_separate_identities(self):
+        d1, d2 = self.enrolled("S1"), self.enrolled_as("T2", "S1")
+        a1 = self.agent()
+        a2 = agent_mod.Agent(str(self.dir / "T2-q.db"), tenant_id="T2", sensor_id="S1")
+        a1.emit("auth.result", AUTH, "A")
+        (item,) = a1.batch()
+        twin = item | {"tenant_id": "T2"}   # mismo event_id, boot y secuencia en el otro tenant
+        self.assertEqual(enroll.sender(self.url, d2)([twin])[0]["result"], "accepted")
+        self.assertEqual(enroll.sender(self.url, d2)([item])[0]["reason"], "identity_mismatch")
+        self.store.revoke("T2", "S1")
+        self.assertEqual(a1.deliver(enroll.sender(self.url, d1))[0]["result"], "accepted",
+                         "revocar T2/S1 no toca T1/S1")
+        del a2
 
     def test_issued_certificate_is_short_lived(self):
         d = self.enrolled()

@@ -18,7 +18,10 @@ python3 it/listener.py --host 0.0.0.0 --port 8443 --cert c.pem --key k.pem \
 Pruebas: `python3 -m unittest tests.test_it_contract tests.test_it_listener tests.test_it_agent`.
 
 Colector (`collector.py`, `store.py`, `enroll.py`; dependencias en `requirements.txt`): alta con token de un uso y huella,
-certificado de 7 días, revocación inmediata, una transacción PostgreSQL por registro y recibo Ed25519.
+certificado de 7 días renovable con el vigente (`enroll.py --renew`; el anterior queda retirado), revocación
+que actúa en el siguiente lote incluso sobre una conexión abierta, una transacción PostgreSQL por registro y
+recibo Ed25519. La identidad es (tenant, sensor) del certificado: el mismo `sensor_id` en dos tenants son dos
+sensores.
 
 Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
 los mismos bytes si el colector no responde.
