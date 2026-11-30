@@ -1,5 +1,5 @@
 {
-  "about": "Decisión de licencia por componente distribuido (LIC-001). La clave es nombre==versión: otra versión exige otra decisión. `status` es «pendiente» hasta que la persona que figura en `decides` la resuelve y firma con `decided_by` y `date`; una release no sale con pendientes, una candidata sí y las declara.",
+  "about": "Decisión de licencia por componente distribuido (LIC-001). La clave es nombre==versión (el propio, `winnie-it`, sin versión): otra versión exige otra decisión. `status` es «pendiente» hasta que la persona que figura en `decides` la resuelve; entonces se anotan `decided_by` y `date` en un cambio revisado por PR, y la procedencia del bundle fija el commit que la contiene. Este fichero registra la decisión, no la firma: la aprobación de esa persona consta en la revisión del PR. Una release no sale con pendientes; una candidata sí y las declara en el SBOM. `embeds` lista las bibliotecas nativas que trae el wheel, cada una con su licencia declarada (NOASSERTION si no se ha comprobado).",
   "components": {
     "winnie-it": {
       "origin": "propio",
@@ -20,8 +20,41 @@
       "origin": "tercero",
       "license": "LGPL-3.0-only",
       "distribution": "instalado por el operador con pip y hashes; sólo lo usan colector y gestión",
-      "embeds": ["libpq (PostgreSQL)", "OpenSSL (Apache-2.0)", "MIT Kerberos", "OpenLDAP", "Cyrus SASL", "keyutils", "libxcrypt", "com_err"],
-      "notices": "las bibliotecas nativas incluidas en el wheel tienen licencias propias que deben constar por separado",
+      "embeds": [
+        {
+          "name": "libpq",
+          "license": "PostgreSQL"
+        },
+        {
+          "name": "OpenSSL",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "MIT Kerberos",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "OpenLDAP",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "Cyrus SASL",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "keyutils",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "libxcrypt",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "com_err",
+          "license": "NOASSERTION"
+        }
+      ],
+      "notices": "las bibliotecas nativas incluidas en el wheel tienen licencias propias; constan en el SBOM como paquetes contenidos y su decisión va con la del wheel",
       "status": "pendiente",
       "decides": "responsable de licencias"
     },
@@ -29,7 +62,16 @@
       "origin": "tercero",
       "license": "Apache-2.0 OR BSD-3-Clause",
       "distribution": "instalado por el operador con pip y hashes",
-      "embeds": ["OpenSSL (Apache-2.0)", "crates de Rust enlazados estáticamente"],
+      "embeds": [
+        {
+          "name": "OpenSSL",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "crates de Rust enlazados estáticamente",
+          "license": "NOASSERTION"
+        }
+      ],
       "status": "pendiente",
       "decides": "responsable de licencias"
     },
@@ -58,7 +100,7 @@
   "not_distributed": {
     "dbip-city-lite": {
       "license": "CC-BY-4.0",
-      "why": "la base GeoIP es del laboratorio (W03) y se descarga en destino; el bundle IT no la incluye"
+      "reason": "la base GeoIP es del laboratorio (W03) y se descarga en destino; el bundle IT no la incluye"
     }
   }
 }

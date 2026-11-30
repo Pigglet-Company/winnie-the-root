@@ -62,7 +62,8 @@ perfiles, verificador y guías en un tar determinista con su SBOM SPDX 2.3, su p
 puertas) y las decisiones de licencia, y firma la declaración con una clave de release delegada. Sólo sale si
 cada componente del cierre de `requirements.txt` está fijado y tiene su decisión de licencia, y ninguno figura
 en el boletín de vulnerabilidades; el canal `release` exige además árbol limpio, decisiones resueltas y boletín.
-`verify` lo comprueba frente a la clave raíz offline y el documento de confianza (`delegate`, `revoke`, `veto`).
+`verify` lo comprueba frente a la clave raíz offline y el documento de confianza (`delegate`, `revoke`, `veto`),
+que también delega la clave de distribución de plugins (`delegate --purpose plugin`, `plugin-key`).
 
 Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
 conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte

@@ -172,7 +172,7 @@ El acuerdo entre el supervisor y el proceso de un plugin: cómo recibe su puerto
 _Avoid_: API, protocolo (es lo que el plugin atiende)
 
 **Clave de distribución**:
-La que firma los paquetes de plugin del producto. Ni la gestión ni el sensor la tienen privada: sólo verifican con la pública.
+La que firma los paquetes de plugin del producto. La raíz la delega como clave de plugins, y la puede revocar. Ni la gestión ni el sensor la tienen privada: sólo verifican con la pública.
 _Avoid_: clave de firma a secas, clave de perfiles, clave de release
 
 **Plugin rechazado**:
@@ -214,7 +214,7 @@ La que firma los bundles mientras la raíz la delega; caduca y la raíz puede re
 _Avoid_: clave de distribución (es la de los plugins), clave de firma a secas
 
 **Documento de confianza**:
-Lo que la raíz firma: qué claves de release delega y hasta cuándo, cuáles revoca y qué versiones veta. Cada revisión tiene un número de serie mayor; una anterior a la ya vista no se acepta.
+Lo que la raíz firma: qué claves delega, para qué (releases o plugins) y hasta cuándo, cuáles revoca y qué versiones veta. Cada revisión tiene un número de serie mayor y una fecha de caducidad; una anterior a la ya vista o caducada no se acepta.
 _Avoid_: lista de revocación (es sólo una parte), keyring
 
 **Versión vetada**:

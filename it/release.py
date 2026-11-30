@@ -12,8 +12,9 @@ versión fijada en `it/requirements.txt`; ningún componente figura en el bolet�
 En el canal `release` además: árbol limpio, decisiones resueltas por una persona y boletín presente. El canal
 `candidata` admite decisiones pendientes y las deja constar con quién decide.
 
-Confianza: la clave raíz vive offline y sólo firma el documento de confianza (`trust.json`): claves de release
-delegadas con caducidad, claves revocadas y versiones vetadas, con un número de serie que sólo crece.
+Confianza: la clave raíz vive offline y sólo firma el documento de confianza (`trust.json`): claves delegadas
+con propósito (`release` o `plugin`) y caducidad, claves revocadas y versiones vetadas, con un número de serie
+que sólo crece y una fecha tras la que el documento ya no vale (un documento viejo no puede ocultar un veto).
 
     python3 it/release.py keygen --out raiz.pem
     python3 it/release.py delegate --root raiz.pem --trust trust.json --key release.pub.pem --not-after 2027-06-30
@@ -21,6 +22,7 @@ delegadas con caducidad, claves revocadas y versiones vetadas, con un número de
     python3 it/release.py verify --root raiz.pub.pem --trust trust.json dist/winnie-it-0.4.0-rc1.release.json
     python3 it/release.py revoke --root raiz.pem --trust trust.json --key-id <id>
     python3 it/release.py veto --root raiz.pem --trust trust.json --version 0.4.0-rc1
+    python3 it/release.py plugin-key --root raiz.pub.pem --trust trust.json --out distribucion.pub.pem
 """
 from __future__ import annotations
 
@@ -36,7 +38,7 @@ import re
 import subprocess
 import sys
 import tarfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from importlib import metadata
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
@@ -56,7 +58,10 @@ INCLUDE = ("it/*.py", "it/manifest.json", "it/matrix.example.json", "it/requirem
 REQUIREMENTS, LICENSES = "it/requirements.txt", "it/licenses.json"
 CHANNELS = ("candidata", "release")
 VERSION = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
-SIG_FILE = ".release.json"
+RELEASE_SUFFIX = ".release.json"
+PURPOSES = ("release", "plugin")
+TRUST_DAYS = 90                      # vigencia por defecto de cada revisión del documento de confianza
+STATUSES = ("pendiente", "resuelta")
 
 
 class ReleaseError(Exception):
@@ -68,7 +73,16 @@ def _sha256(data: bytes) -> str:
 
 
 def _norm(name: str) -> str:
+    """Nombre de distribución normalizado (PEP 503)."""
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _utc(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _raw(key: Ed25519PublicKey) -> bytes:
+    return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
 # -- cierre de dependencias -----------------------------------------------------------------------------------
@@ -79,11 +93,31 @@ def _environment() -> dict[str, str]:
     return {"python_version": "%d.%d" % sys.version_info[:2], "python_full_version": platform.python_version(),
             "sys_platform": sys.platform, "platform_system": platform.system(), "os_name": os.name,
             "platform_python_implementation": platform.python_implementation(),
-            "implementation_name": sys.implementation.name, "platform_machine": platform.machine()}
+            "implementation_name": sys.implementation.name, "platform_machine": platform.machine(),
+            "implementation_version": platform.python_version(), "platform_release": platform.release(),
+            "platform_version": platform.version()}
 
 
-def _version_key(v: str) -> tuple:
-    return tuple(int(x) if x.isdigit() else x for x in re.split(r"[.+-]", v))
+_VERSION_VARS = {"python_version", "python_full_version", "implementation_version"}
+
+
+def _version_key(v: str) -> tuple[tuple[int, ...], int, str]:
+    """Release numérica (con ceros a la derecha quitados) y si es preversión: 3.13rc1 < 3.13 == 3.13.0."""
+    m = re.match(r"\s*(\d+(?:\.\d+)*)(.*)", v)
+    if not m:
+        raise ReleaseError(f"marker_version:{v}")
+    nums = [int(x) for x in m.group(1).split(".")]
+    while len(nums) > 1 and nums[-1] == 0:
+        nums.pop()
+    return tuple(nums), 0 if m.group(2) else 1, m.group(2)
+
+
+def _compatible(a: str, b: str) -> bool:
+    """~=: igual o posterior y con el mismo prefijo salvo el último componente de b."""
+    prefix = [int(x) for x in re.match(r"\d+(?:\.\d+)*", b).group(0).split(".")][:-1]
+    nums = [int(x) for x in re.match(r"\d+(?:\.\d+)*", a).group(0).split(".")]
+    nums += [0] * (len(prefix) - len(nums))
+    return _version_key(a) >= _version_key(b) and nums[:len(prefix)] == prefix
 
 
 def marker_holds(marker: str, env: dict[str, str], extras: frozenset[str] = frozenset()) -> bool:
@@ -97,7 +131,11 @@ def marker_holds(marker: str, env: dict[str, str], extras: frozenset[str] = froz
         pos = m.end()
 
     def value(tok: str) -> str:
-        return tok[1:-1] if tok[0] in "'\"" else env.get(tok, tok)
+        if tok[0] in "'\"":
+            return tok[1:-1]
+        if tok not in env:
+            raise ReleaseError(f"marker_variable:{tok}")
+        return env[tok]
 
     def compare(left: str, op: str, right: str) -> bool:
         if "extra" in (left, right):
@@ -106,10 +144,15 @@ def marker_holds(marker: str, env: dict[str, str], extras: frozenset[str] = froz
         a, b = value(left), value(right)
         if op in ("in", "not in"):
             return (a in b) == (op == "in")
-        if "version" in left or "version" in right:
+        if op == "===":
+            return a == b
+        if left in _VERSION_VARS or right in _VERSION_VARS:
+            if op == "~=":
+                return _compatible(a, b)
             a, b = _version_key(a), _version_key(b)
-        return {"==": a == b, "===": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b,
-                ">=": a >= b, "~=": a >= b}[op]
+        elif op == "~=":
+            raise ReleaseError(f"marker:{marker}")
+        return {"==": a == b, "!=": a != b, "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
 
     def expr(i: int) -> tuple[bool, int]:
         result, i = term(i)
@@ -148,6 +191,7 @@ class Component(NamedTuple):
     version: str
     license: str
     requires: tuple[str, ...]
+    direct: bool = False             # pedido en los requisitos, no sólo arrastrado por otro componente
 
 
 def closure(requirements: Path, env: Optional[dict[str, str]] = None) -> dict[str, Component]:
@@ -164,6 +208,7 @@ def closure(requirements: Path, env: Optional[dict[str, str]] = None) -> dict[st
             continue
         pins[_norm(name)] = pinned
         queue.append((name, extras))
+    direct = set(pins)
     out: dict[str, Component] = {}
     while queue:
         name, extras = queue.pop()
@@ -184,23 +229,35 @@ def closure(requirements: Path, env: Optional[dict[str, str]] = None) -> dict[st
         if pins.get(key) != dist.version:
             raise ReleaseError(f"not_pinned:{key}=={dist.version}")
         lic = dist.metadata.get("License-Expression") or "NOASSERTION"
-        out[key] = Component(key, dist.version, lic, tuple(sorted(set(requires))))
+        out[key] = Component(key, dist.version, lic, tuple(sorted(set(requires))), key in direct)
     return dict(sorted(out.items()))
 
 
 # -- puertas --------------------------------------------------------------------------------------------------
+def _resolved(decision: dict[str, Any]) -> bool:
+    return decision["status"] == "resuelta"
+
+
 def license_gate(components: dict[str, Component], decisions: dict[str, Any], channel: str) -> list[dict[str, Any]]:
-    """Decisión de licencia de cada componente distribuido. Sin decisión no sale ningún canal; pendiente sólo
-    sale como candidata, y queda constando quién decide."""
+    """Decisión de licencia de cada componente distribuido, el propio (clave `winnie-it`) incluido. Sin decisión
+    no sale ningún canal; pendiente sólo sale como candidata, y queda constando quién decide. La licencia anotada
+    debe coincidir con la que el componente declara en sus metadatos, cuando la declara."""
     entries = decisions["components"]
     out = []
     for c in components.values():
-        d = entries.get(f"{c.name}=={c.version}")
+        key = c.name if c.name == NAME else f"{c.name}=={c.version}"
+        d = entries.get(key)
         if d is None:
-            raise ReleaseError(f"license_undeclared:{c.name}=={c.version}")
-        if d["status"] == "resuelta" and not (d.get("decided_by") and d.get("date")):
+            raise ReleaseError(f"license_undeclared:{key}")
+        if d.get("status") not in STATUSES or not d.get("license") or not d.get("distribution"):
+            raise ReleaseError(f"bad_decision:{c.name}")
+        if _resolved(d) and not (d.get("decided_by") and d.get("date")):
             raise ReleaseError(f"license_unsigned:{c.name}")
-        if d["status"] != "resuelta" and channel == "release":
+        if not _resolved(d) and not d.get("decides"):
+            raise ReleaseError(f"bad_decision:{c.name}")
+        if c.license != "NOASSERTION" and d["license"] != c.license:
+            raise ReleaseError(f"license_mismatch:{c.name}")
+        if not _resolved(d) and channel == "release":
             raise ReleaseError(f"license_pending:{c.name}")
         out.append({"name": c.name, "version": c.version, **d})
     return out
@@ -230,53 +287,89 @@ def _git(src: Path, *args: str) -> Optional[str]:
         return None
 
 
-def _payload(src: Path) -> dict[str, bytes]:
+def _payload(src: Path, tracked: Optional[set[str]]) -> dict[str, bytes]:
+    """Lo que entra en el bundle: ficheros de INCLUDE que git sigue (un fichero suelto en el árbol, como una
+    clave olvidada, nunca entra). Sin git, todo lo que casa: sólo vale para una candidata."""
     files = {}
     for pattern in INCLUDE:
         for f in sorted(src.glob(pattern)):
-            rel = f.relative_to(src)
-            if f.is_file() and not f.is_symlink() and "__pycache__" not in rel.parts:
-                files[rel.as_posix()] = f.read_bytes()
+            rel = f.relative_to(src).as_posix()
+            if (f.is_file() and not f.is_symlink() and "__pycache__" not in rel
+                    and (tracked is None or rel in tracked)):
+                files[rel] = f.read_bytes()
     return files
 
 
+def _tracked(src: Path) -> Optional[set[str]]:
+    listed = _git(src, "ls-files", "-z")
+    return None if listed is None else {p for p in listed.split("\0") if p}
+
+
+def _spdx_id(kind: str, name: str) -> str:
+    return f"SPDXRef-{kind}-" + re.sub(r"[^A-Za-z0-9.-]", "-", name)
+
+
 def _spdx(version: str, components: dict[str, Component], decisions: list[dict[str, Any]],
-          own: dict[str, Any], files_digest: str, created: str) -> dict[str, Any]:
+          files: dict[str, bytes], not_distributed: dict[str, Any], created: str) -> dict[str, Any]:
+    """SBOM SPDX 2.3: el componente propio con cada fichero entregado y su huella, cada tercero del cierre con
+    su licencia declarada, la decisión y quién decide, y las bibliotecas nativas que incluye cada wheel."""
     by_name = {d["name"]: d for d in decisions}
-    root_id = "SPDXRef-Package-winnie-it"
-
-    def package(spdx_id: str, name: str, ver: str, d: dict[str, Any], declared: str, purl: Optional[str]):
-        concluded = d["license"] if d["status"] == "resuelta" else "NOASSERTION"
-        p = {"SPDXID": spdx_id, "name": name, "versionInfo": ver, "downloadLocation": "NOASSERTION",
-             "filesAnalyzed": False, "licenseDeclared": declared, "licenseConcluded": concluded,
-             "copyrightText": "NOASSERTION",
-             "comment": f"distribución: {d['distribution']}; decisión: {d['status']} ({d['decides']})"
-                        + (f"; incluye: {', '.join(d['embeds'])}" if d.get("embeds") else "")}
-        if purl:
-            p["externalRefs"] = [{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl",
-                                  "referenceLocator": purl}]
-        return p
-
-    packages = [package(root_id, NAME, version, own, own["license"], None)]
+    root_id = _spdx_id("Package", NAME)
     relationships = [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
                       "relatedSpdxElement": root_id}]
-    ids = {c: f"SPDXRef-Package-{re.sub(r'[^A-Za-z0-9.-]', '-', c)}" for c in components}
+
+    def rel(a: str, kind: str, b: str) -> None:
+        relationships.append({"spdxElementId": a, "relationshipType": kind, "relatedSpdxElement": b})
+
+    def package(spdx_id: str, name: str, ver: str, d: dict[str, Any], declared: str) -> dict[str, Any]:
+        return {"SPDXID": spdx_id, "name": name, "versionInfo": ver, "downloadLocation": "NOASSERTION",
+                "filesAnalyzed": False, "licenseDeclared": declared,
+                "licenseConcluded": d["license"] if _resolved(d) else "NOASSERTION", "copyrightText": "NOASSERTION",
+                "comment": f"origen: {d['origin']}; distribución: {d['distribution']}; decisión: {d['status']}"
+                           + (f" ({d['decides']})" if not _resolved(d) else f" ({d['decided_by']}, {d['date']})")}
+
+    own = package(root_id, NAME, version, by_name[NAME], by_name[NAME]["license"])
+    sha1 = {rel_path: hashlib.sha1(data).hexdigest() for rel_path, data in files.items()}
+    own |= {"filesAnalyzed": True, "licenseInfoFromFiles": ["NOASSERTION"],
+            "packageVerificationCode": {"packageVerificationCodeValue":
+                                        hashlib.sha1("".join(sorted(sha1.values())).encode()).hexdigest()}}
+    packages, spdx_files = [own], []
+    for rel_path, data in sorted(files.items()):
+        fid = _spdx_id("File", rel_path)
+        spdx_files.append({"SPDXID": fid, "fileName": f"./{rel_path}",
+                           "checksums": [{"algorithm": "SHA1", "checksumValue": sha1[rel_path]},
+                                         {"algorithm": "SHA256", "checksumValue": _sha256(data)}],
+                           "licenseConcluded": "NOASSERTION", "licenseInfoInFiles": ["NOASSERTION"],
+                           "copyrightText": "NOASSERTION"})
+        rel(root_id, "CONTAINS", fid)
     for c in components.values():
-        packages.append(package(ids[c.name], c.name, c.version, by_name[c.name], c.license,
-                                f"pkg:pypi/{c.name}@{c.version}"))
-    direct = set(components) - {r for c in components.values() for r in c.requires}
-    for name in sorted(direct):
-        relationships.append({"spdxElementId": root_id, "relationshipType": "DEPENDS_ON",
-                              "relatedSpdxElement": ids[name]})
-    for c in components.values():
+        if c.name == NAME:
+            continue
+        d, pid = by_name[c.name], _spdx_id("Package", c.name)
+        packages.append(package(pid, c.name, c.version, d, c.license) | {"externalRefs": [
+            {"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl",
+             "referenceLocator": f"pkg:pypi/{c.name}@{c.version}"}]})
+        if c.direct:
+            rel(root_id, "DEPENDS_ON", pid)
         for r in c.requires:
-            relationships.append({"spdxElementId": ids[c.name], "relationshipType": "DEPENDS_ON",
-                                  "relatedSpdxElement": ids[r]})
+            rel(pid, "DEPENDS_ON", _spdx_id("Package", r))
+        for e in d.get("embeds", []):
+            eid = _spdx_id("Package", f"{c.name}-{e['name']}")
+            packages.append({"SPDXID": eid, "name": e["name"], "versionInfo": e.get("version", "NOASSERTION"),
+                             "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+                             "licenseDeclared": e["license"], "licenseConcluded": "NOASSERTION",
+                             "copyrightText": "NOASSERTION",
+                             "comment": f"biblioteca nativa incluida en el wheel de {c.name}; su decisión va con "
+                                        f"la de {c.name} ({d['status']})"})
+            rel(pid, "CONTAINS", eid)
+    absent = "; ".join(f"{n} ({v['license']}): {v['reason']}" for n, v in sorted(not_distributed.items()))
     return {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
             "name": f"{NAME}-{version}",
-            "documentNamespace": f"https://winnie.invalid/spdx/{NAME}-{version}-{files_digest[:16]}",
+            "documentNamespace": f"https://winnie.invalid/spdx/{NAME}-{version}-"
+                                 f"{_sha256(canonical(sorted(sha1.items())))[:16]}",
             "creationInfo": {"created": created, "creators": ["Tool: winnie-it-release"]},
-            "packages": packages, "relationships": relationships}
+            "comment": f"No distribuidos en este bundle: {absent}" if absent else "",
+            "packages": packages, "files": spdx_files, "relationships": relationships}
 
 
 def _tar(prefix: str, files: dict[str, bytes], mtime: int) -> bytes:
@@ -309,21 +402,15 @@ def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Pa
     if channel == "release" and (commit is None or dirty):
         raise ReleaseError("dirty_tree")
     epoch = int(_git(src, "log", "-1", "--format=%ct") or 0)
-    created = datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    created = _utc(datetime.fromtimestamp(epoch, timezone.utc))
     decisions = json.loads((src / LICENSES).read_text())
-    components = closure(src / REQUIREMENTS, env)
-    third = license_gate(components, decisions, channel)
-    own = decisions["components"].get(NAME)
-    if own is None:
-        raise ReleaseError(f"license_undeclared:{NAME}")
-    if own["status"] != "resuelta" and channel == "release":
-        raise ReleaseError(f"license_pending:{NAME}")
-    checked = advisory_gate(components, advisories, channel)
+    components = {NAME: Component(NAME, version, "NOASSERTION", (), True)} | closure(src / REQUIREMENTS, env)
+    licensed = license_gate(components, decisions, channel)
+    advisories_result = advisory_gate(components, advisories, channel)
 
-    files = _payload(src)
-    files_digest = _sha256(canonical({k: _sha256(v) for k, v in files.items()}))
+    files = _payload(src, _tracked(src))
     files[LICENSES] = (src / LICENSES).read_bytes()
-    sbom = _spdx(version, components, third, own, files_digest, created)
+    sbom = _spdx(version, components, licensed, files, decisions.get("not_distributed", {}), created)
     provenance = {
         "buildType": "winnie-it/release@1", "builder": {"id": "it/release.py", "python": platform.python_version(),
                                                          "platform": sys.platform},
@@ -331,8 +418,8 @@ def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Pa
         "version": version, "channel": channel,
         "materials": {p: _sha256((src / p).read_bytes()) for p in (REQUIREMENTS, LICENSES)}
         | {"advisories": _sha256(canonical(advisories)) if advisories is not None else None},
-        "gates": {"licenses": "resueltas" if all(d["status"] == "resuelta" for d in third + [own])
-                  else "pendientes declaradas", "advisories": checked},
+        "gates": {"licenses": "resueltas" if all(_resolved(d) for d in licensed) else "pendientes declaradas",
+                  "advisories": advisories_result},
         "files": {k: _sha256(v) for k, v in sorted(files.items())},
     }
     files["sbom.spdx.json"] = json.dumps(sbom, indent=2, ensure_ascii=False).encode() + b"\n"
@@ -347,14 +434,14 @@ def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Pa
                  "bundle": {"file": bundle.name, "sha256": _sha256(data)},
                  "sbom_sha256": _sha256(files["sbom.spdx.json"]),
                  "provenance_sha256": _sha256(files["provenance.json"])}
-    release = out / f"{prefix}{SIG_FILE}"
+    release = out / f"{prefix}{RELEASE_SUFFIX}"
     release.write_text(json.dumps(_signed(statement, key) | {"key_id": key_id(key.public_key())}, indent=2) + "\n")
     return Built(bundle, release)
 
 
 # -- confianza: raíz offline, delegación revocable, veto -------------------------------------------------------
 def key_id(key: Ed25519PublicKey) -> str:
-    return _sha256(key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))[:16]
+    return _sha256(_raw(key))[:16]
 
 
 def _signed(doc: dict[str, Any], key: Ed25519PrivateKey) -> dict[str, Any]:
@@ -373,17 +460,30 @@ def _open(signed: dict[str, Any], key: Ed25519PublicKey, reason: str) -> dict[st
 EMPTY_TRUST = {"serial": 0, "delegations": [], "revoked": [], "vetoed": []}
 
 
+def _day(text: Optional[str]) -> date:
+    try:
+        return date.fromisoformat(text)
+    except (TypeError, ValueError):
+        raise ReleaseError(f"bad_date:{text}") from None
+
+
 def trust_update(root: Ed25519PrivateKey, signed: Optional[dict[str, Any]], *, delegate: Any = None,
-                 not_after: Optional[str] = None, revoke: Optional[str] = None, veto: Optional[str] = None
+                 not_after: Optional[str] = None, purpose: str = "release", revoke: Optional[str] = None,
+                 veto: Optional[str] = None, now: Optional[datetime] = None, valid_days: int = TRUST_DAYS
                  ) -> dict[str, Any]:
-    """Nueva revisión del documento de confianza firmada por la raíz; el número de serie sólo crece."""
+    """Nueva revisión del documento de confianza firmada por la raíz: el número de serie sólo crece y la
+    revisión caduca a los `valid_days`, así que cada veto alcanza a quien verifique pasado ese plazo."""
     doc = _open(signed, root.public_key(), "bad_trust") if signed else dict(EMPTY_TRUST)
-    doc = {**doc, "serial": doc["serial"] + 1, "issued_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    now = now or datetime.now(timezone.utc)
+    doc = {**doc, "serial": doc["serial"] + 1, "issued_at": _utc(now),
+           "expires": (now + timedelta(days=valid_days)).date().isoformat()}
     if delegate is not None:
-        raw = delegate.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-        date.fromisoformat(not_after)
+        if purpose not in PURPOSES:
+            raise ReleaseError(f"bad_purpose:{purpose}")
+        _day(not_after)
         doc["delegations"] = [d for d in doc["delegations"] if d["key_id"] != key_id(delegate)] + [
-            {"key_id": key_id(delegate), "public_key": base64.b64encode(raw).decode(), "not_after": not_after}]
+            {"key_id": key_id(delegate), "public_key": base64.b64encode(_raw(delegate)).decode(),
+             "purpose": purpose, "not_after": not_after}]
     if revoke is not None:
         doc["revoked"] = sorted(set(doc["revoked"]) | {revoke})
     if veto is not None:
@@ -397,25 +497,38 @@ class Verified(NamedTuple):
     serial: int
 
 
-def verify(release: Path, root: Ed25519PublicKey, trust: dict[str, Any], min_serial: int = 0,
-           today: Optional[date] = None) -> Verified:
-    """Comprueba la release frente a la raíz: documento de confianza vigente, clave delegada sin revocar ni
-    caducar, firma, digest del bundle y de su SBOM y procedencia, y versión no vetada."""
+def _trust(trust: dict[str, Any], root: Ed25519PublicKey, min_serial: int, today: date) -> dict[str, Any]:
     doc = _open(trust, root, "bad_trust")
     if doc["serial"] < min_serial:
         raise ReleaseError("stale_trust")
-    release = Path(release)
-    signed = json.loads(release.read_text())
-    kid = signed.get("key_id")
+    if today > _day(doc.get("expires")):
+        raise ReleaseError("trust_expired")
+    return doc
+
+
+def _delegated(doc: dict[str, Any], kid: Optional[str], purpose: str, today: date) -> Ed25519PublicKey:
     if kid in doc["revoked"]:
         raise ReleaseError("revoked")
-    delegation = next((d for d in doc["delegations"] if d["key_id"] == kid), None)
+    delegation = next((d for d in doc["delegations"] if d["key_id"] == kid and d.get("purpose") == purpose), None)
     if delegation is None:
         raise ReleaseError("not_delegated")
-    if (today or date.today()) > date.fromisoformat(delegation["not_after"]):
+    if today > _day(delegation["not_after"]):
         raise ReleaseError("delegation_expired")
-    key = Ed25519PublicKey.from_public_bytes(base64.b64decode(delegation["public_key"]))
-    statement = _open(signed, key, "bad_signature")
+    return Ed25519PublicKey.from_public_bytes(base64.b64decode(delegation["public_key"]))
+
+
+def verify(release: Path, root: Ed25519PublicKey, trust: dict[str, Any], min_serial: int = 0,
+           today: Optional[date] = None) -> Verified:
+    """Comprueba la release frente a la raíz: documento de confianza vigente y no anterior al ya visto, clave
+    delegada para releases sin revocar ni caducar, firma, digest del bundle y de su SBOM y procedencia, y
+    versión no vetada."""
+    today = today or date.today()
+    doc = _trust(trust, root, min_serial, today)
+    release = Path(release)
+    signed = json.loads(release.read_text())
+    statement = _open(signed, _delegated(doc, signed.get("key_id"), "release", today), "bad_signature")
+    if statement.get("name") != NAME:
+        raise ReleaseError("bad_statement")
     if statement["version"] in doc["vetoed"]:
         raise ReleaseError("vetoed")
     bundle = release.parent / Path(statement["bundle"]["file"]).name
@@ -431,6 +544,19 @@ def verify(release: Path, root: Ed25519PublicKey, trust: dict[str, Any], min_ser
         if _sha256(members.get(prefix + name, b"")) != statement[field]:
             raise ReleaseError("bundle_mismatch")
     return Verified(statement["version"], statement["channel"], doc["serial"])
+
+
+def plugin_key(root: Ed25519PublicKey, trust: dict[str, Any], min_serial: int = 0,
+               today: Optional[date] = None) -> Ed25519PublicKey:
+    """Clave de distribución de plugins vigente según la raíz: la única delegación `plugin` sin revocar ni
+    caducar. Así la clave que el sensor usa para verificar plugins también cuelga de la raíz offline."""
+    today = today or date.today()
+    doc = _trust(trust, root, min_serial, today)
+    live = [d for d in doc["delegations"] if d.get("purpose") == "plugin" and d["key_id"] not in doc["revoked"]
+            and today <= _day(d["not_after"])]
+    if len(live) != 1:
+        raise ReleaseError("not_delegated" if not live else "ambiguous_plugin_key")
+    return Ed25519PublicKey.from_public_bytes(base64.b64decode(live[0]["public_key"]))
 
 
 def read_bundle(data: bytes) -> dict[str, bytes]:
@@ -465,6 +591,7 @@ def main() -> None:
         t.add_argument(extra, required=True)
         if name == "delegate":
             t.add_argument("--not-after", required=True, help="AAAA-MM-DD")
+            t.add_argument("--purpose", choices=PURPOSES, default="release")
     b = sub.add_parser("build", help="construye y firma el bundle desde un árbol identificado")
     b.add_argument("--src", default=str(ROOT))
     b.add_argument("--version", required=True)
@@ -476,32 +603,51 @@ def main() -> None:
     v.add_argument("--root", required=True, help="clave pública raíz")
     v.add_argument("--trust", required=True)
     v.add_argument("--min-serial", type=int, default=0)
+    v.add_argument("--state", help="fichero con el mayor número de serie ya aceptado (se lee y se actualiza)")
     v.add_argument("release")
+    p = sub.add_parser("plugin-key", help="exporta la clave de distribución de plugins delegada por la raíz")
+    p.add_argument("--root", required=True, help="clave pública raíz")
+    p.add_argument("--trust", required=True)
+    p.add_argument("--out", required=True)
     a = ap.parse_args()
     try:
         if a.cmd == "keygen":
             key = Ed25519PrivateKey.generate()
             out = Path(a.out)
-            out.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                              serialization.NoEncryption()))
-            out.chmod(0o600)
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # nunca legible por otros
+            with os.fdopen(fd, "wb") as f:
+                f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                          serialization.NoEncryption()))
             out.with_suffix(".pub.pem").write_bytes(key.public_key().public_bytes(
                 serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
             print(f"key_id {key_id(key.public_key())}")
         elif a.cmd in ("delegate", "revoke", "veto"):
             path = Path(a.trust)
             current = json.loads(path.read_text()) if path.exists() else None
-            change = {"delegate": {"delegate": _public(a.key) if a.cmd == "delegate" else None,
-                                   "not_after": getattr(a, "not_after", None)},
-                      "revoke": {"revoke": getattr(a, "key_id", None)},
-                      "veto": {"veto": getattr(a, "version", None)}}[a.cmd]
+            if a.cmd == "delegate":
+                change = {"delegate": _public(a.key), "not_after": a.not_after, "purpose": a.purpose}
+            else:
+                change = {"revoke": a.key_id} if a.cmd == "revoke" else {"veto": a.version}
             path.write_text(json.dumps(trust_update(_private(a.root), current, **change), indent=2) + "\n")
         elif a.cmd == "build":
             adv = json.loads(Path(a.advisories).read_text()) if a.advisories else None
             built = build(Path(a.src), a.version, a.channel, _private(a.key), Path(a.out), adv)
             print(f"{built.bundle}\n{built.release}")
+        elif a.cmd == "plugin-key":
+            key = plugin_key(_public(a.root), json.loads(Path(a.trust).read_text()))
+            Path(a.out).write_bytes(key.public_bytes(serialization.Encoding.PEM,
+                                                     serialization.PublicFormat.SubjectPublicKeyInfo))
+            print(f"key_id {key_id(key)}")
         else:
-            ok = verify(Path(a.release), _public(a.root), json.loads(Path(a.trust).read_text()), a.min_serial)
+            state = Path(a.state) if a.state else None
+            seen = max(int(state.read_text()) if state and state.exists() else 0, a.min_serial)
+            root, trust = _public(a.root), json.loads(Path(a.trust).read_text())
+            # El documento vigente se recuerda aunque la release se rechace: si no, tras un veto bastaría con
+            # volver a presentar el documento anterior.
+            serial = _trust(trust, root, seen, date.today())["serial"]
+            if state:
+                state.write_text(f"{serial}\n")
+            ok = verify(Path(a.release), root, trust, serial)
             print(f"{NAME} {ok.version} ({ok.channel}): verificada con trust serial {ok.serial}")
     except ReleaseError as e:
         print(f"rechazada: {e}", file=sys.stderr)

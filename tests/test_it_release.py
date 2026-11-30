@@ -56,7 +56,8 @@ def resolve_all(src):
 class ReleaseTest(unittest.TestCase):
     def setUp(self):
         self.root, self.signer = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
-        self.trust = release.trust_update(self.root, None, delegate=self.signer.public_key(), not_after="2027-06-30")
+        self.trust = release.trust_update(self.root, None, delegate=self.signer.public_key(), not_after="2027-06-30",
+                                          valid_days=400)
         self.out = Path(tempfile.mkdtemp())
 
     def build(self, src, version="0.4.0-rc1", channel="candidata", key=None, advisories=(), out=None):
@@ -68,6 +69,7 @@ class ReleaseTest(unittest.TestCase):
 
     def test_a_candidate_bundle_verifies_against_the_root_and_carries_its_sbom_and_provenance(self):
         src = source_tree()
+        (src / "it/olvidado.py").write_text("SECRETO = 1\n")      # suelto en el árbol, sin commit
         built = self.build(src)
         self.assertEqual(self.verify(built), ("0.4.0-rc1", "candidata", 1))
         members = release.read_bundle(built.bundle.read_bytes())
@@ -75,6 +77,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertTrue({"it/sensor.py", "it/agent.py", "it/admin.py", "it/verify.py", "it/plugins/banner/banner.py",
                          "it/manifest.json", "it/licenses.json", "sbom.spdx.json", "provenance.json"} <= names)
         self.assertFalse([n for n in names if n.startswith("tests/") or n.endswith(".pem")])
+        self.assertNotIn("it/olvidado.py", names, "sólo entra lo que git sigue")
         sbom = json.loads(members["winnie-it-0.4.0-rc1/sbom.spdx.json"])
         self.assertEqual(sbom["spdxVersion"], "SPDX-2.3")
         packages = {p["name"]: p for p in sbom["packages"]}
@@ -86,6 +89,17 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("responsable de licencias", packages["cryptography"]["comment"])
         self.assertIn({"spdxElementId": "SPDXRef-Package-cffi", "relationshipType": "DEPENDS_ON",
                        "relatedSpdxElement": "SPDXRef-Package-pycparser"}, sbom["relationships"])
+        self.assertIn({"spdxElementId": "SPDXRef-Package-winnie-it", "relationshipType": "DEPENDS_ON",
+                       "relatedSpdxElement": "SPDXRef-Package-psycopg-binary"}, sbom["relationships"],
+                      "fijado directamente en los requisitos")
+        libpq = next(p for p in sbom["packages"] if p["name"] == "libpq")
+        self.assertEqual(libpq["licenseDeclared"], "PostgreSQL")
+        self.assertIn({"spdxElementId": "SPDXRef-Package-psycopg-binary", "relationshipType": "CONTAINS",
+                       "relatedSpdxElement": libpq["SPDXID"]}, sbom["relationships"])
+        files = {f["fileName"]: f for f in sbom["files"]}
+        self.assertIn({"algorithm": "SHA256", "checksumValue": hashlib.sha256(
+            members["winnie-it-0.4.0-rc1/it/sensor.py"]).hexdigest()}, files["./it/sensor.py"]["checksums"])
+        self.assertIn("dbip-city-lite", sbom["comment"], "lo que no se distribuye también consta")
         prov = json.loads(members["winnie-it-0.4.0-rc1/provenance.json"])
         head = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
         self.assertEqual((prov["source"]["commit"], prov["source"]["dirty"]), (head.strip(), False))
@@ -111,6 +125,7 @@ class ReleaseTest(unittest.TestCase):
             "revoked": dict(trust=revoked),
             "vetoed": dict(trust=vetoed),
             "delegation_expired": dict(today=date(2027, 7, 1)),
+            "trust_expired": dict(today=date(2028, 6, 1)),
         }
         for reason, kw in cases.items():
             with self.subTest(reason), self.assertRaises(release.ReleaseError) as e:
@@ -118,6 +133,45 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(str(e.exception), reason)
         later = release.trust_update(self.root, self.trust, veto="0.3.0")
         self.assertEqual(self.verify(built, trust=later, min_serial=2).serial, 2, "otra versión vetada no afecta")
+        with self.assertRaises(release.ReleaseError) as e:
+            self.verify(built, trust=self.trust, min_serial=2)
+        self.assertEqual(str(e.exception), "stale_trust", "un documento anterior al veto ya visto no lo oculta")
+
+    def test_the_command_line_remembers_the_trust_it_saw_even_when_it_refuses_the_release(self):
+        work = Path(tempfile.mkdtemp())
+
+        def cli(*args):
+            return subprocess.run([sys.executable, str(REPO / "it/release.py"), *args], cwd=work,
+                                  capture_output=True, text=True)
+        for name in ("raiz", "rel"):
+            self.assertEqual(cli("keygen", "--out", f"{name}.pem").returncode, 0)
+        self.assertEqual((work / "raiz.pem").stat().st_mode & 0o077, 0, "la privada nunca es legible por otros")
+        cli("delegate", "--root", "raiz.pem", "--trust", "trust.json", "--key", "rel.pub.pem", "--not-after", "2099-01-01")
+        built = release.build(source_tree(), "0.4.0-rc1", "candidata", release._private(str(work / "rel.pem")),
+                              work / "dist")
+        verify = ("verify", "--root", "raiz.pub.pem", "--trust", "trust.json", "--state", "serie.txt",
+                  str(built.release))
+        old = (work / "trust.json").read_text()
+        self.assertEqual(cli(*verify).returncode, 0)
+        cli("veto", "--root", "raiz.pem", "--trust", "trust.json", "--version", "0.4.0-rc1")
+        self.assertIn("rechazada: vetoed", cli(*verify).stderr)
+        (work / "trust.json").write_text(old)
+        self.assertIn("rechazada: stale_trust", cli(*verify).stderr, "el documento anterior al veto ya no vale")
+
+    def test_the_plugin_distribution_key_hangs_from_the_root_and_cannot_sign_releases(self):
+        distribution = Ed25519PrivateKey.generate()
+        trust = release.trust_update(self.root, self.trust, delegate=distribution.public_key(),
+                                     not_after="2027-06-30", purpose="plugin")
+        self.assertEqual(release.key_id(release.plugin_key(self.root.public_key(), trust)),
+                         release.key_id(distribution.public_key()))
+        built = self.build(source_tree(), key=distribution)
+        with self.assertRaises(release.ReleaseError) as e:
+            self.verify(built, trust=trust)
+        self.assertEqual(str(e.exception), "not_delegated", "una clave de plugins no firma releases")
+        revoked = release.trust_update(self.root, trust, revoke=release.key_id(distribution.public_key()))
+        with self.assertRaises(release.ReleaseError) as e:
+            release.plugin_key(self.root.public_key(), revoked)
+        self.assertEqual(str(e.exception), "not_delegated")
 
     def test_a_release_signed_by_a_key_the_root_never_delegated_or_altered_is_refused(self):
         src = source_tree()
@@ -149,10 +203,16 @@ class ReleaseTest(unittest.TestCase):
 
         cases = {
             "license_undeclared:cffi==2.1.1": (lambda s: decisions(s, lambda c: c.pop("cffi==2.1.1")), {}),
+            "bad_decision:cffi": (lambda s: decisions(s, lambda c: c["cffi==2.1.1"].update(status="resulta")), {}),
+            "license_mismatch:cffi": (lambda s: decisions(s, lambda c: c["cffi==2.1.1"].update(license="MIT")), {}),
+            "license_unsigned:winnie-it": (lambda s: decisions(s, lambda c: c["winnie-it"].update(status="resuelta")),
+                                           {}),
+            "vulnerable:winnie-it==0.4.0-rc1:WIN-2026-01": (None, dict(advisories=[
+                {"id": "WIN-2026-01", "package": "winnie-it", "versions": ["0.4.0-rc1"]}])),
             "not_pinned:cffi==2.1.1": (unpin, {}),
             "vulnerable:cryptography==50.0.2:CVE-2099-0001": (None, dict(advisories=[
                 {"id": "CVE-2099-0001", "package": "cryptography", "versions": ["50.0.2"]}])),
-            "license_pending:cffi": (None, dict(channel="release")),
+            "license_pending:winnie-it": (None, dict(channel="release")),
             "no_advisories": (resolve_all, dict(channel="release", advisories=None)),
             "dirty_tree": (None, dict(channel="release")),
         }
@@ -165,7 +225,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(str(e.exception), reason)
         self.assertEqual(list(self.out.iterdir()), [], "nada sale de una puerta cerrada")
 
-    def test_a_release_with_every_decision_resolved_and_a_bulletin_comes_out(self):
+    def test_the_release_channel_comes_out_with_every_decision_resolved_and_a_bulletin(self):
         built = self.build(source_tree(resolve_all), version="0.4.0", channel="release")
         self.assertEqual(self.verify(built), ("0.4.0", "release", 1))
         sbom = json.loads(release.read_bundle(built.bundle.read_bytes())["winnie-it-0.4.0/sbom.spdx.json"])
@@ -180,6 +240,17 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("typing-extensions", old)
         self.assertNotIn("typing-extensions", new)
         self.assertIn("typing-extensions", old["psycopg"].requires)
+
+    def test_markers_compare_versions_as_pep_440_says(self):
+        env = {**release._environment(), "python_version": "3.13", "python_full_version": "3.13.0rc1"}
+        for marker, holds in (('python_version ~= "3.11"', True), ('python_version ~= "3.11.0"', False),
+                              ('python_full_version < "3.13"', True), ('python_version == "3.13.0"', True),
+                              ('python_version >= "3.9" and (sys_platform == "linux" or os_name == "nt")',
+                               env["sys_platform"] == "linux" or env["os_name"] == "nt")):
+            with self.subTest(marker):
+                self.assertEqual(release.marker_holds(marker, env), holds)
+        with self.assertRaises(release.ReleaseError):
+            release.marker_holds('unknown_var == "x"', env)
 
 
 if __name__ == "__main__":
