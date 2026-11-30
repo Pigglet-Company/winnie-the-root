@@ -34,8 +34,18 @@ if [ "$MODE" = "full" ] && ! bash "$ROOT/scripts/check_egress.sh"; then
 fi
 
 # Los puertos de los señuelos escuchan en 127.0.0.1 salvo que el .env del módulo diga otra cosa.
+# synthetic: un lote nuevo por ejecución en runs/synthetic/<run_id>/, nunca sobre el lote congelado
+# sample-logs/. Cada evento indexado lleva ingest.run_id para contarlo frente a su manifiesto.
+export WINNIE_PROFILE="$MODE"
 if [ "$MODE" = "synthetic" ]; then
-  (cd "$ROOT/modules/pipeline" && python3 tools/generate_sample_data.py)
+  runs="$ROOT/modules/pipeline/runs/synthetic"
+  tmp="$runs/.new-$$"
+  python3 "$ROOT/modules/pipeline/tools/generate_sample_data.py" --as-of now --out "$tmp" >/dev/null
+  WINNIE_RUN_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$tmp/manifest.json")"
+  mv "$tmp" "$runs/$WINNIE_RUN_ID"
+  ln -sfn "$WINNIE_RUN_ID" "$runs/latest"
+  export WINNIE_RUN_ID SAMPLE_LOGS_DIR="./runs/synthetic/$WINNIE_RUN_ID"
+  echo "[up] ejecución sintética $WINNIE_RUN_ID"
 fi
 for m in $(profile_modules "$MODE"); do
   build=(); [ "$m" = "pipeline" ] || build=(--build)

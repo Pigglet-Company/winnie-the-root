@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Verificación extremo a extremo (tras arrancar con datos sintéticos):
-#   1) llegan ~todos los eventos esperados   2) attack_type siempre relleno
+#   1) cada fuente cuadra exactamente con el manifiesto de la ejecución (leídas, inválidas,
+#      ignoradas e indexadas con su ingest.run_id)   2) attack_type siempre relleno
 #   3) sin campos obligatorios vacíos        4) MITRE coherente con attack_type
 #   5) event_id con formato UUID             6) variedad de ataques/honeypots
 #   7) cola de errores con las líneas corruptas   8) alias e index template
-# Uso: tests/e2e_check.sh        (requiere sample-logs/manifest.json)
+# Uso: tests/e2e_check.sh                 (última ejecución de ./scripts/up.sh synthetic)
+#      SAMPLES=<dir> tests/e2e_check.sh   (otro lote con su manifest.json, p. ej. sample-logs)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,44 +27,60 @@ FAILS=0
 ok()   { echo "  [OK]   $*"; }
 fail() { echo "  [FAIL] $*"; FAILS=$((FAILS + 1)); }
 
-[ -f sample-logs/manifest.json ] || { echo "Falta sample-logs/manifest.json: ejecuta tools/generate_sample_data.py"; exit 2; }
-EXPECTED=$(grep -o '"expected_indexed": *[0-9]*' sample-logs/manifest.json | grep -o '[0-9]*$')
-CORRUPT=$(grep -o '"corrupt_lines": *[0-9]*' sample-logs/manifest.json | grep -o '[0-9]*$')
-MIN=$(( EXPECTED * 99 / 100 ))
+SAMPLES="${SAMPLES:-runs/synthetic/latest}"
+M="$SAMPLES/manifest.json"
+[ -f "$M" ] || { echo "Falta $M: arranca con ./scripts/up.sh synthetic o indica SAMPLES=<dir>"; exit 2; }
+jget() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1])); [v := v[k] for k in sys.argv[2:]]; print(v)' "$M" "$@"; }
+RUN="$(jget run_id)"; EXPECTED="$(jget expected_indexed)"; CORRUPT="$(jget corrupt_lines)"
+# Todas las consultas se limitan a los documentos de esta ejecución.
+RUNQ="{\"term\":{\"ingest.run_id\":\"${RUN}\"}}"
+q() { printf '{"query":{"bool":{"filter":[%s]%s}}}' "$RUNQ" "${1:+,$1}"; }
 
-echo "== e2e honeypot pipeline (modo ${MODE}; esperados ${EXPECTED} eventos) =="
+echo "== e2e honeypot pipeline (modo ${MODE}; ejecución ${RUN}; esperados ${EXPECTED} eventos) =="
 
-echo "1) Documentos indexados (espera hasta 3 min)"
-TOTAL=0
+echo "1) Contabilidad exacta por fuente (espera hasta 3 min)"
+METRICS="$(mktemp)"; trap 'rm -f "$METRICS"' EXIT
+indexed() {   # {"cowrie": n, ...} de esta ejecución
+  os POST /honeypot-events/_search "{\"size\":0,\"query\":{\"bool\":{\"filter\":[${RUNQ}]}},\"aggs\":{\"h\":{\"terms\":{\"field\":\"honeypot\",\"size\":10}}}}" |
+    python3 -c 'import json,sys; b=json.load(sys.stdin)["aggregations"]["h"]["buckets"]; print(json.dumps({x["key"]: x["doc_count"] for x in b}))'
+}
+TOTAL=0; IDX="{}"
 for _ in $(seq 1 36); do
   os POST /honeypot-events/_refresh >/dev/null 2>&1
-  TOTAL=$(os POST /honeypot-events/_count | num); TOTAL=${TOTAL:-0}
-  [ "$TOTAL" -ge "$MIN" ] && break
+  IDX="$(indexed 2>/dev/null || echo '{}')"
+  TOTAL="$(python3 -c 'import json,sys; print(sum(json.loads(sys.argv[1]).values()))' "$IDX")"
+  [ "$TOTAL" -ge "$EXPECTED" ] && break
   sleep 5
 done
-if [ "$TOTAL" -ge "$MIN" ]; then ok "documentos=${TOTAL} (>= ${MIN})"; else fail "documentos=${TOTAL}, se esperaban >= ${MIN}"; fi
+sleep 6   # una lectura más de internal_metrics (cada 5 s) tras el último lote
+docker exec pl-opensearch curl -s http://pl-vector:9598/metrics > "$METRICS"
+if python3 tools/accounting.py check --manifest "$M" --metrics "$METRICS" --indexed "$IDX" | sed 's/^/         /'; then
+  ok "cada fuente cuadra con ${M} (indexados=${TOTAL})"
+else
+  fail "la contabilidad por fuente no cuadra (arriba, las diferencias)"
+fi
 
 echo "2) attack_type relleno"
-N=$(os POST /honeypot-events/_count '{"query":{"bool":{"must_not":[{"exists":{"field":"attack_type"}}]}}}' | num)
+N=$(os POST /honeypot-events/_count "$(q '"must_not":[{"exists":{"field":"attack_type"}}]')" | num)
 [ "${N:-x}" = "0" ] && ok "0 eventos sin attack_type" || fail "${N:-?} eventos sin attack_type"
 
 echo "3) Campos obligatorios no vacíos"
 for f in '@timestamp' event_id honeypot service event_type src_ip; do
-  N=$(os POST /honeypot-events/_count "{\"query\":{\"bool\":{\"must_not\":[{\"exists\":{\"field\":\"$f\"}}]}}}" | num)
+  N=$(os POST /honeypot-events/_count "$(q "\"must_not\":[{\"exists\":{\"field\":\"$f\"}}]")" | num)
   [ "${N:-x}" = "0" ] && ok "$f presente en todos" || fail "$f ausente en ${N:-?} eventos"
 done
 
 echo "4) MITRE coherente"
-N=$(os POST /honeypot-events/_count '{"query":{"bool":{"must_not":[{"terms":{"attack_type":["other","redis_command"]}},{"exists":{"field":"mitre_technique"}}]}}}' | num)
+N=$(os POST /honeypot-events/_count "$(q '"must_not":[{"terms":{"attack_type":["other","redis_command"]}},{"exists":{"field":"mitre_technique"}}]')" | num)
 [ "${N:-x}" = "0" ] && ok "todo attack_type con técnica (salvo other y redis_command) tiene mitre_technique" || fail "${N:-?} eventos sin técnica MITRE"
-N=$(os POST /honeypot-events/_count '{"query":{"bool":{"must":[{"term":{"attack_type":"redis_command"}},{"exists":{"field":"mitre_technique"}}]}}}' | num)
+N=$(os POST /honeypot-events/_count "$(q '"must":[{"term":{"attack_type":"redis_command"}},{"exists":{"field":"mitre_technique"}}]')" | num)
 [ "${N:-x}" = "0" ] && ok "redis_command sin técnica MITRE" || fail "${N:-?} redis_command con técnica MITRE"
 
-N=$(os POST /honeypot-events/_count '{"query":{"bool":{"must_not":[{"exists":{"field":"rule.version"}}]}}}' | num)
+N=$(os POST /honeypot-events/_count "$(q '"must_not":[{"exists":{"field":"rule.version"}}]')" | num)
 [ "${N:-x}" = "0" ] && ok "todos llevan rule.version" || fail "${N:-?} eventos sin rule.version"
 
 echo "5) event_id con formato UUID"
-N=$(os POST /honeypot-events/_count '{"query":{"regexp":{"event_id":"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"}}}' | num)
+N=$(os POST /honeypot-events/_count "$(q '"must":[{"regexp":{"event_id":"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"}}]')" | num)
 [ "${N:-0}" = "$TOTAL" ] && ok "${N} event_id válidos" || fail "event_id válidos ${N:-0} de ${TOTAL}"
 
 echo "6) Variedad de datos"
@@ -73,7 +91,7 @@ HPS=$(os POST /honeypot-events/_search '{"size":0,"aggs":{"t":{"terms":{"field":
 G=$(os POST /honeypot-events/_count '{"query":{"exists":{"field":"geo.location"}}}' | num)
 if [ "${G:-0}" -gt 0 ]; then ok "GeoIP activo (${G} eventos con geo.location)"; else echo "  [INFO] sin GeoIP (esperado si no se ejecutó scripts/download_geoip.sh)"; fi
 
-echo "7) Cola de errores (líneas corruptas: ${CORRUPT})"
+echo "7) Cola de errores (inválidas de esta ejecución: ${CORRUPT}; el recuento por fuente está en 1)"
 DL=$(docker exec pl-vector sh -c 'cat /var/lib/vector/dead_letter/*.jsonl 2>/dev/null | wc -l' 2>/dev/null | tr -d ' ')
 if [ "${DL:-0}" -ge "$CORRUPT" ]; then ok "cola de errores=${DL}"; else fail "cola de errores=${DL:-?}, se esperaban >= ${CORRUPT}"; fi
 

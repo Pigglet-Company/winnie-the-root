@@ -1,9 +1,16 @@
-# Override para trabajar SIN módulos A y B: monta ./sample-logs en el lugar de cada volumen.
-#   python3 tools/generate_sample_data.py
-#   docker compose -f compose.yml -f compose.dev.yml up -d
+# Override para trabajar SIN módulos A y B: monta un lote sintético en el lugar de cada volumen.
+#   ./scripts/up.sh synthetic   genera runs/synthetic/<run_id>/ (--as-of now) y arranca con él
+#   SAMPLE_LOGS_DIR=./sample-logs docker compose -f compose.yml -f compose.dev.yml up -d   (lote congelado)
+# Los datos de Vector y OpenSearch de este perfil van a volúmenes propios: nunca se mezclan con full.
 services:
   pl-vector:
     volumes:
-      - ./sample-logs/cowrie:/logs/cowrie:ro
-      - ./sample-logs/opencanary:/logs/opencanary:ro
-      - ./sample-logs/web:/logs/web:ro
+      - ${SAMPLE_LOGS_DIR:-./sample-logs}/cowrie:/logs/cowrie:ro
+      - ${SAMPLE_LOGS_DIR:-./sample-logs}/opencanary:/logs/opencanary:ro
+      - ${SAMPLE_LOGS_DIR:-./sample-logs}/web:/logs/web:ro
+
+volumes:
+  vector-data:
+    name: honeypot-pipeline_vector-data-synthetic
+  os-data:
+    name: honeypot-pipeline_os-data-synthetic

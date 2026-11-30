@@ -46,7 +46,7 @@ jobs:
 
   containers:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Public entry help without chmod
@@ -66,3 +66,14 @@ jobs:
         run: bash modules/pipeline/tests/run_vector_tests.sh
       - name: Classify sample logs against the versioned baseline
         run: bash modules/pipeline/tests/classify_samples.sh
+      - name: Synthetic run end to end (exact per-source accounting against OpenSearch)
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          ./scripts/up.sh synthetic
+          bash modules/pipeline/tests/e2e_check.sh
+      - name: Pipeline logs on failure
+        if: failure()
+        run: docker logs --tail 80 pl-vector || true
+      - name: Stop synthetic run
+        if: always()
+        run: ./scripts/down.sh synthetic --purge || true

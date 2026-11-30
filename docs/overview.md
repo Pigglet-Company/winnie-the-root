@@ -4,10 +4,9 @@ Esta guía es para alguien con pocos conocimientos técnicos que necesita entend
 arrancarlo, saber qué debería ver y qué falta todavía. Los detalles técnicos están en
 [README.md](../README.md), [RUN.md](RUN.md) y las guías de cada módulo.
 
-> **Estado descrito:** `main` en `31216e9`, más las PR pendientes de W02 (fixture de pruebas web
-> y escape de `/comment`), W01 (arranque fiable), W03 (reglas de clasificación y GeoIP con DB-IP) y W04
-> (contención del laboratorio) y el cambio de diseño que trata las capturas como evidencia (PR #14).
-> Actualizado el 26-11-2026.
+> **Estado descrito:** `main` en `7d11de5` (W01–W04 y capturas como evidencia integradas), más la PR
+> pendiente de W05 corte 1 (contabilidad exacta por fuente y ejecuciones sintéticas aisladas).
+> Actualizado el 30-11-2026.
 > Si este bloque no coincide con el último trabajo cerrado, la guía está desactualizada.
 
 ## 1. Qué es Winnie, en una frase
@@ -89,8 +88,11 @@ No arranca ningún señuelo, así que no hay nada expuesto.
 
 **Qué deberías ver:** Docker descarga imágenes y arranca los contenedores `pl-*`. Después abre
 <http://localhost:5601/app/dashboards#/view/hp-dashboard>, elige «últimos 30 días» y deberías
-ver gráficos con ataques ficticios por tipo y servicio. `e2e_check.sh` debe terminar sin
-errores.
+ver gráficos con ataques ficticios por tipo y servicio. Cada arranque crea un lote nuevo en
+`modules/pipeline/runs/synthetic/<ejecución>/` y lo guarda en volúmenes propios, separados de los
+del perfil `full`. `e2e_check.sh` debe terminar sin errores: cuenta, fuente a fuente, las líneas
+leídas, inválidas, ignoradas e indexadas de esa ejecución y exige que coincidan exactamente con su
+manifiesto.
 
 Si el panel queda vacío, mira `docker logs pl-vector`. En `main` sin la PR de W03 el clasificador
 no compila y `pl-vector` no arranca.
@@ -146,6 +148,7 @@ prueba que documenta a propósito una carencia conocida (ver §5).
 | Datos de ejemplo y panel con 19 objetos (gráficos, tablas, búsqueda guardada) | Opción 1 | El panel se regenera idéntico; con W03 los 6001 eventos de ejemplo se clasifican igual que en la última versión validada |
 | Clasificación de ataques (SQLi, XSS, fuerza bruta…) con mapeo MITRE ATT&CK | Panel, campos `attack_type` y `rule.id` | Verificada con Vector 0.43.1, en local y en CI con Docker (W03): 44 casos, incluidos solapes y controles inocuos, y 6001 eventos de muestra iguales a la versión de referencia |
 | Cada evento dice qué regla y qué versión lo clasificó; el hecho (un login, un comando Redis, una descarga) se guarda aparte de su interpretación ATT&CK | Campos `rule.version`, `rule.id`, `rule.matches` | Verificado (W03); se puede volver a la versión anterior con un comando ([guía](../modules/pipeline/README.md#reglas-versiones-y-vuelta-atrás)) |
+| Cada línea de cada fuente tiene un destino contado: indexada, ignorada a propósito o inválida (cola de errores); si el almacén rechaza eventos, la pérdida por fuente se declara «desconocida» en vez de suponerla | `python3 modules/pipeline/tools/accounting.py table --metrics <métricas de pl-vector>` y `e2e_check.sh` | Verificado con Vector 0.43.1 en local y en CI sobre las 6815 líneas de muestra (W05 corte 1, en PR). El recuento contra OpenSearch real solo lo ejecuta `e2e_check.sh` en un arranque manual |
 | Las comprobaciones internas de salud de los señuelos ya no aparecen como «escaneos» | Panel: menos `recon_scan` en un sistema parado | Verificado por pruebas (W03) |
 | Mapa y países del atacante con la base gratuita DB-IP City Lite (hay que citar a DB-IP al mostrar los datos) | `modules/pipeline/scripts/download_geoip.sh` y reiniciar `pl-vector` | Verificado en local y en CI con Docker (W03); sin la base, el resto funciona igual |
 | Un comando Redis aparece como «comando Redis», sin técnica MITRE: el señuelo solo lo imita y no prueba que se ejecutara nada | Panel: tipo `redis_command` | Verificado por pruebas (W03) |
@@ -161,7 +164,6 @@ prueba que documenta a propósito una carencia conocida (ver §5).
 | No existe una lista de proxies autorizados (solo `TRUST_PROXY` sí/no) | Prueba `xfailed` en la suite web | Pendiente de decisión (diseño V2) |
 | Las pruebas guardadas aún no tienen control de lectura: quien administra Docker en el servidor puede leerlas todas, y su huella no está firmada | Nadie queda registrado al leer una prueba | Pendiente: la custodia firmada llega con H03 ([detalle](lab-containment.md#capturas-como-evidencia)) |
 | Las cuotas de espacio se anotan y se comprueban, pero el sistema no las impide | Un almacén puede pasarse de su cuota; `volume_usage.sh` lo avisa | Decidido así de momento; impedirlo exige preparar el disco del servidor como administrador |
-| CI en rojo desde la PR #6 | Marca roja en GitHub | Se corrige al integrar las PR de W02 y W03 |
 
 ## 6. Hacia dónde va
 
@@ -169,10 +171,10 @@ El contrato completo está en [design.md](design.md). Resumen:
 
 | Etapa | Unidades | Qué aportará respecto a hoy |
 |---|---|---|
-| **Arranque fiable** | W01 ✔ (en PR) | Un checkout limpio arranca con un comando, escucha solo en `localhost` por defecto, valida requisitos antes de empezar y `down.sh` informa de errores reales |
-| **Web y reglas** | W02 ✔ (en PR), W03 ✔ (en PR) | Pruebas web en verde; clasificador que compila con casos positivos y negativos |
-| **Contención** | W04 ✔ (en PR) | Cada servicio escribe solo en su sitio, con cuotas; un señuelo comprometido no contamina a los demás |
-| **Contabilidad** | W05 | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
+| **Arranque fiable** | W01 ✔ | Un checkout limpio arranca con un comando, escucha solo en `localhost` por defecto, valida requisitos antes de empezar y `down.sh` informa de errores reales |
+| **Web y reglas** | W02 ✔, W03 ✔ | Pruebas web en verde; clasificador que compila con casos positivos y negativos |
+| **Contención** | W04 ✔ | Cada servicio escribe solo en su sitio, con cuotas; un señuelo comprometido no contamina a los demás |
+| **Contabilidad** | W05 (corte 1 en PR) | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
 | **Entrega académica (TFM)** | W06 | Una segunda persona produce una interacción ficticia, la sigue hasta el panel y explica la clasificación y cualquier hueco |
 | **Piloto en red IT** | H01–H05 | Sensores con identidad propia, consola para el SOC, expedientes verificables offline, instalación y actualización firmadas, piloto con un cliente |
 | **Producto comercial** | Cierre H05 | Versión on-prem soportada que un cliente puede instalar, operar, actualizar y retirar |

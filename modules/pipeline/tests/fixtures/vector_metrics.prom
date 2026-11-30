@@ -1,0 +1,22 @@
+# Extracto de /metrics (prometheus_exporter) de Vector 0.43.1 tras leer sample-logs/ completo.
+vector_buffer_events{buffer_type="memory",component_id="opensearch",component_kind="sink",component_type="file",host="ci",stage="0"} 0
+vector_component_discarded_events_total{component_id="keep_cowrie",component_kind="transform",component_type="filter",host="ci",intentional="true"} 806
+vector_component_discarded_events_total{component_id="keep_opencanary",component_kind="transform",component_type="filter",host="ci",intentional="true"} 1
+vector_component_discarded_events_total{component_id="keep_web",component_kind="transform",component_type="filter",host="ci",intentional="true"} 0
+vector_component_sent_events_total{component_id="invalid_by_source",component_kind="transform",component_type="route",host="ci",output="cowrie"} 1
+vector_component_sent_events_total{component_id="invalid_by_source",component_kind="transform",component_type="route",host="ci",output="opencanary"} 0
+vector_component_sent_events_total{component_id="invalid_by_source",component_kind="transform",component_type="route",host="ci",output="_unmatched"} 0
+vector_component_sent_events_total{component_id="invalid_by_source",component_kind="transform",component_type="route",host="ci",output="web"} 0
+vector_component_sent_events_total{component_id="keep_cowrie",component_kind="transform",component_type="filter",host="ci",output="_default"} 4139
+vector_component_sent_events_total{component_id="keep_opencanary",component_kind="transform",component_type="filter",host="ci",output="_default"} 692
+vector_component_sent_events_total{component_id="keep_web",component_kind="transform",component_type="filter",host="ci",output="_default"} 1171
+vector_component_sent_events_total{component_id="norm_cowrie",component_kind="transform",component_type="remap",host="ci",output="_default"} 4945
+vector_component_sent_events_total{component_id="norm_cowrie",component_kind="transform",component_type="remap",host="ci",output="dropped"} 2
+vector_component_sent_events_total{component_id="norm_opencanary",component_kind="transform",component_type="remap",host="ci",output="_default"} 693
+vector_component_sent_events_total{component_id="norm_opencanary",component_kind="transform",component_type="remap",host="ci",output="dropped"} 2
+vector_component_sent_events_total{component_id="norm_web",component_kind="transform",component_type="remap",host="ci",output="_default"} 1171
+vector_component_sent_events_total{component_id="norm_web",component_kind="transform",component_type="remap",host="ci",output="dropped"} 2
+vector_component_sent_events_total{component_id="opensearch",component_kind="sink",component_type="file",host="ci"} 6001
+vector_component_sent_events_total{component_id="src_cowrie",component_kind="source",component_type="file",host="ci",output="_default"} 4947
+vector_component_sent_events_total{component_id="src_opencanary",component_kind="source",component_type="file",host="ci",output="_default"} 695
+vector_component_sent_events_total{component_id="src_web",component_kind="source",component_type="file",host="ci",output="_default"} 1173

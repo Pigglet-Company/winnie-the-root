@@ -34,6 +34,12 @@ sources:
     read_from: beginning
     max_line_bytes: 1048576
 
+  # Contadores propios de Vector por componente: líneas leídas por fuente, inválidas, ignoradas,
+  # rechazadas por OpenSearch y eventos en cola. Los publica el sink "accounting" (abajo).
+  vector_metrics:
+    type: internal_metrics
+    scrape_interval_secs: 5
+
 # ---------------------------------------------------------- TRANSFORMACIONES ---
 # drop_on_error + reroute_dropped: una línea corrupta NO para el pipeline; el
 # evento original va a la salida "<transform>.dropped" -> cola de errores.
@@ -95,19 +101,51 @@ transforms:
     drop_on_error: true
     reroute_dropped: true
 
-  # Descarta los eventos nativos sin interés (event_type == "ignore")
-  drop_ignored:
+  # Descarta los eventos nativos sin interés (event_type == "ignore"). Un filtro por fuente para
+  # que la métrica component_discarded_events_total diga cuántas líneas ignoró cada una.
+  keep_cowrie:
     type: filter
-    inputs: [cowrie_service, norm_opencanary, norm_web]
+    inputs: [cowrie_service]
     condition: '.event_type != "ignore"'
+
+  keep_opencanary:
+    type: filter
+    inputs: [norm_opencanary]
+    condition: '.event_type != "ignore"'
+
+  keep_web:
+    type: filter
+    inputs: [norm_web]
+    condition: '.event_type != "ignore"'
+
+  # Ejecución y perfil que produjeron el evento (up.sh los fija). Sin ellos, el evento es de una
+  # ejecución en vivo sin identificar: "live" / "unknown", nunca un valor inventado.
+  stamp_run:
+    type: remap
+    inputs: [keep_cowrie, keep_opencanary, keep_web]
+    source: |
+      .ingest.run_id = get_env_var("WINNIE_RUN_ID") ?? "live"
+      .ingest.profile = get_env_var("WINNIE_PROFILE") ?? "unknown"
+      if .ingest.run_id == "" { .ingest.run_id = "live" }
+      if .ingest.profile == "" { .ingest.profile = "unknown" }
 
   # attack_type + MITRE (reglas editables en rules/classify.vrl)
   classify:
     type: remap
-    inputs: [drop_ignored]
+    inputs: [stamp_run]
     file: /etc/vector/rules/classify.vrl
     drop_on_error: true
     reroute_dropped: true
+
+  # Los eventos que classify rechaza ya están normalizados: se reparten por fuente para que la
+  # métrica de cada salida cuente los inválidos de esa fuente ("_unmatched" = fuente desconocida).
+  invalid_by_source:
+    type: route
+    inputs: [classify.dropped]
+    route:
+      cowrie: '.honeypot == "cowrie"'
+      opencanary: '.honeypot == "opencanary"'
+      web: '.honeypot == "web"'
 
   # (la transformación "final" se define en final_geo.yaml o final_nogeo.yaml)
 
@@ -151,7 +189,17 @@ sinks:
       - norm_cowrie.dropped
       - norm_opencanary.dropped
       - norm_web.dropped
-      - classify.dropped
+      - invalid_by_source.cowrie
+      - invalid_by_source.opencanary
+      - invalid_by_source.web
+      - invalid_by_source._unmatched
     path: /var/lib/vector/dead_letter/errors-%Y-%m-%d.jsonl
     encoding:
       codec: json
+
+  # Contabilidad por componente en formato Prometheus, solo dentro de la red del pipeline (el puerto
+  # no se publica en el host). tools/accounting.py la convierte en una tabla por fuente.
+  accounting:
+    type: prometheus_exporter
+    inputs: [vector_metrics]
+    address: 0.0.0.0:9598

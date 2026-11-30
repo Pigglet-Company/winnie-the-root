@@ -49,6 +49,12 @@
           }
         },
         "duration_s": { "type": "float" },
+        "ingest": {
+          "properties": {
+            "run_id":  { "type": "keyword" },
+            "profile": { "type": "keyword" }
+          }
+        },
         "raw":        { "type": "object", "enabled": false },
         "geo": {
           "properties": {
