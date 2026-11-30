@@ -102,5 +102,11 @@ en el cuerpo, `raw.export` + MFA) anota el hash del manifiesto; una exportación
 El paquete sellado se guarda en `exports` sólo hasta su caducidad de descarga (el borrado llega con
 H03d). Todo intento, permitido o denegado, queda además en `admin_actions`.
 
+Verificación offline (`verify.py`, H03c): un tercero comprueba el paquete sin el sistema, con
+`python3 -I it/verify.py paquete.zip --export-key custodio.pem --receipt-key colector.pem`. Rechaza rutas
+absolutas, traversal, enlaces, duplicados, expansión excesiva y miembros no listados; verifica la firma con la
+raíz externa, bytes y SHA-256, recibos, enlaces original → adquisición → recibo, la proyección recalculada,
+el watermark y que las salvedades derivadas estén declaradas. Sale con 0, 2 (salvedades) o 1 (fallo).
+
 Aceptación de extremo a extremo y límites medidos: [acceptance/H01](../acceptance/H01/README.md);
 caso DEMO-1: [acceptance/H03](../acceptance/H03/README.md).

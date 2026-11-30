@@ -74,6 +74,33 @@ Decisión 2026-11-25T10:01:07Z analista@T1: investigar — Autenticación denega
   manifiesto y el destinatario; caducada 410; otro tenant 404; sin finalidad 422 y anotada como denegada. Las entregas posteriores no entran en el paquete (sin autofirma
   circular): `custody.ndjson` sólo lleva la solicitud.
 
-Pendiente (H03c–d): verificador offline (0/2/1) ejecutado por un tercero con resultados negativos y
-caducidad con registro de borrados. Paso humano: navegación alerta → original y descarga del paquete
-en la revisión del PR.
+## H03c · verificador offline
+
+`it/verify.py` sólo usa la biblioteca estándar y `cryptography`; la raíz de confianza (claves del custodio
+y de recibos) llega por otro canal y las copias de `keys/` no se usan:
+
+```
+python3 -I it/verify.py paquete.zip --export-key custodio.pem --receipt-key colector.pem [--json]
+```
+
+Da un resultado por eje (estructura, confianza, integridad, trazabilidad, cobertura, temporal) y sale con
+0 verificable sin reservas, 2 íntegro con salvedades o 1 fallo. `tests/test_it_verify.py` ejecuta los
+ensayos del diseño §10 sobre DEMO-1:
+
+| Ensayo | Resultado |
+|---|---|
+| Paquete íntegro con la raíz conocida | 2: cobertura [E4,E5,E6,E7], temporal [E6]; 7 originales |
+| Caso con corte tras E3 (sin hueco ni desfase) | 0 |
+| Un byte cambiado en `raw/E2` | 1: integridad de `raw/<E2>.json` y enlace con el recibo de E2; la firma sigue válida |
+| Paquete re-firmado con otra clave y `keys/export.pub` sustituida | 1: confianza (los hashes cuadran) |
+| Recibos verificados con otra clave de colector | 1: trazabilidad |
+| Proyección cambiada y re-firmada por el custodio | 1: `events.ndjson` no se sigue del original de E2 |
+| Salvedad de cobertura retirada del manifiesto | 1 |
+| Paquete parcial con el original ausente declarado | 2 |
+| Original ausente sin declarar | 1 |
+| ZIP roto, entrada duplicada, `../`, ruta absoluta, miembro inesperado, sin manifiesto, enlace simbólico, expansión excesiva | 1: estructura, sin leer más |
+| CLI con `python -I` y PEM externos | 2 con «íntegro con salvedades»; 1 nombrando el miembro alterado |
+
+Pendiente (H03d): caducidad con registro de borrados y modo parcial generado por el sistema. Paso humano:
+navegación alerta → original, descarga del paquete y verificación por un tercero en otra máquina en la
+revisión del PR.
