@@ -31,6 +31,7 @@ from typing import Any
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.x509.oid import NameOID
 
 from agent import MAX_BATCH_BYTES, MAX_ITEMS
@@ -139,6 +140,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 10
     store: Store
     pki: Pki
+    profile_key: Ed25519PublicKey | None
 
     def log_message(self, fmt: str, *args: Any) -> None:   # sin rutas ni cuerpos en el log
         pass
@@ -175,8 +177,43 @@ class Handler(BaseHTTPRequestHandler):
             self.enroll()
         elif self.path == "/v1/renew":
             self.renew()
+        elif self.path == "/v1/profile/status":
+            self.profile_status()
         else:
             self.reply(404, {"error": "not_found"}, close=True)
+
+    def do_GET(self) -> None:
+        if self.path == "/v1/profile":
+            self.profile()
+        else:
+            self.reply(404, {"error": "not_found"}, close=True)
+
+    # -- buzón declarativo: el sensor recoge el perfil deseado firmado e informa del resultado --------
+    def profile(self) -> None:
+        ident = self.identity()
+        if ident is None:
+            return
+        desired = self.store.profile_state(ident["tenant_id"], ident["sensor_id"])["desired"]
+        if desired is None:
+            self.reply(404, {"error": "no_profile"})
+            return
+        self.reply(200, {"document": desired["document"], "signature": desired["signature"]})
+
+    def profile_status(self) -> None:
+        ident = self.identity()
+        if ident is None:
+            return
+        body = self.read_json(MAX_ENROLL)
+        if body is None:
+            return
+        rev, state, reason = (body.get(k) for k in ("revision", "state", "reason")) if isinstance(body, dict) \
+            else (None, None, None)
+        if (not isinstance(rev, int) or state not in ("applied", "error")
+                or not (reason is None or isinstance(reason, str) and len(reason) <= 128)):
+            self.reply(400, {"error": "malformed"}, close=True)
+            return
+        ok = self.store.profile_report(ident["tenant_id"], ident["sensor_id"], rev, state, reason)
+        self.reply(200 if ok else 404, {} if ok else {"error": "unknown_revision"})
 
     def identity(self) -> dict[str, str] | None:
         der = self.connection.getpeercert(binary_form=True)
@@ -227,8 +264,11 @@ class Handler(BaseHTTPRequestHandler):
         self.store.record_cert(format(cert.serial_number, "x"), who[0], who[1], cert.not_valid_after_utc)
         log.info("alta de sensor %s/%s", *who)
         pem = serialization.Encoding.PEM
-        self.reply(200, {"cert": cert.public_bytes(pem).decode(),
-                         "ca": self.pki.ca_cert.public_bytes(pem).decode()})
+        res = {"cert": cert.public_bytes(pem).decode(), "ca": self.pki.ca_cert.public_bytes(pem).decode()}
+        if self.profile_key is not None:
+            res["profile_key"] = self.profile_key.public_bytes(
+                pem, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+        self.reply(200, res)
 
 
     def renew(self) -> None:
@@ -275,8 +315,9 @@ class Server(ThreadingHTTPServer):
         log.warning("conexión terminada con error")
 
 
-def serve(host: str, port: int, store: Store, pki: Pki) -> Server:
-    handler = type("BoundHandler", (Handler,), {"store": store, "pki": pki})
+def serve(host: str, port: int, store: Store, pki: Pki, profile_key: Ed25519PublicKey | None = None) -> Server:
+    """`profile_key`: clave pública de perfiles de la gestión; se entrega al sensor en el alta."""
+    handler = type("BoundHandler", (Handler,), {"store": store, "pki": pki, "profile_key": profile_key})
     return Server((host, port), handler, pki.server_context())
 
 
@@ -299,6 +340,7 @@ def main() -> None:
     s.add_argument("--pki", required=True)
     s.add_argument("--receipt-key", required=True)
     s.add_argument("--collector-id", default="C1")
+    s.add_argument("--profile-pub", help="clave pública Ed25519 de perfiles de la gestión (PEM)")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=9443)
     a = ap.parse_args()
@@ -320,7 +362,10 @@ def main() -> None:
     st = Store(a.dsn, a.collector_id, key)
     st.migrate()
     log.info("colector %s en %s:%d", a.collector_id, a.host, a.port)
-    serve(a.host, a.port, st, Pki(Path(a.pki))).serve_forever()
+    pkey = serialization.load_pem_public_key(Path(a.profile_pub).read_bytes()) if a.profile_pub else None
+    if pkey is not None and not isinstance(pkey, Ed25519PublicKey):
+        ap.error("la clave de perfiles debe ser Ed25519")
+    serve(a.host, a.port, st, Pki(Path(a.pki)), pkey).serve_forever()
 
 
 if __name__ == "__main__":

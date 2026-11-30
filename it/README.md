@@ -30,6 +30,14 @@ del token y un objeto ajeno responde igual que uno inexistente. Roles → permis
 alta exigen MFA reciente (`amr` con `mfa`, `auth_time` de menos de 15 min). Cada escritura, permitida o
 denegada, queda en `admin_actions` con actor, tenant, operación, objetivo y contexto MFA.
 
+Perfil declarativo (`profile.py`, `manifest.json`): la gestión publica revisiones del perfil deseado firmadas
+con Ed25519 (`PUT /api/v1/sensors/{id}/profile` con `If-Match` de la revisión vigente; sin él, 428; con una
+obsoleta, 412 y la vigente). El formulario sale del manifiesto (`GET /api/v1/manifest`): sólo plugins y campos
+tipados, sin órdenes ni texto libre. Revertir publica una revisión nueva con el contenido de otra anterior. El
+sensor recoge el perfil por el buzón mTLS (`GET /v1/profile`), sólo aplica uno firmado por la clave recibida en
+el alta, para su identidad, posterior al aplicado y válido contra su manifiesto, e informa aplicado o error
+(`POST /v1/profile/status`). La gestión muestra deseado, aplicado y error por separado.
+
 Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
 los mismos bytes si el colector no responde.
 

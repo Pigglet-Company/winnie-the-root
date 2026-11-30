@@ -1,0 +1,23 @@
+{
+  "manifest_version": 1,
+  "plugins": {
+    "http-basic": {
+      "label": "HTTP con autenticación Basic (siempre 401)",
+      "fields": {
+        "enabled": {"type": "bool", "label": "Activo"},
+        "port": {"type": "int", "min": 1, "max": 65535, "label": "Puerto"},
+        "capture": {"type": "enum", "values": ["it-minimo"], "label": "Perfil de captura"},
+        "max_events_per_s": {"type": "int", "min": 1, "max": 1000, "label": "Cuota de eventos por segundo"}
+      }
+    },
+    "http-basic-tls": {
+      "label": "HTTPS con autenticación Basic (siempre 401)",
+      "fields": {
+        "enabled": {"type": "bool", "label": "Activo"},
+        "port": {"type": "int", "min": 1, "max": 65535, "label": "Puerto"},
+        "capture": {"type": "enum", "values": ["it-minimo"], "label": "Perfil de captura"},
+        "max_events_per_s": {"type": "int", "min": 1, "max": 1000, "label": "Cuota de eventos por segundo"}
+      }
+    }
+  }
+}
