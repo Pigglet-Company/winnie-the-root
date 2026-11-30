@@ -71,7 +71,12 @@ def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[st
             rejections = dict(c.execute("""SELECT reason, sum(n)::bigint FROM rejections WHERE tenant_id=%s
                                            AND sensor_id=%s GROUP BY 1""", (tenant, s)).fetchall())
             latido = json.loads(bytes(beats[-1][1])) if beats else None
-            out.append({"sensor_id": s, "latido": latido, "colector": col, "red": {"state": "sin_fuente"},
+            cred = c.execute("""SELECT bool_or(revoked_at IS NULL AND not_after > %s), bool_or(revoked_at IS NULL),
+                                count(*) FROM sensor_certs WHERE tenant_id=%s AND sensor_id=%s""",
+                             (now, tenant, s)).fetchone()
+            credencial = ("sin_alta" if not cred[2] else "activa" if cred[0] else
+                          "caducada" if cred[1] else "revocada")
+            out.append({"sensor_id": s, "credencial": credencial, "latido": latido, "colector": col, "red": {"state": "sin_fuente"},
                         "boots": boots, "lifecycle": lifecycle, "incidents": incidents, "impugnada": incidents > 0,
                         "rejections": rejections})
     return out
@@ -126,7 +131,7 @@ def main() -> None:
         if a.sensor and s["sensor_id"] != a.sensor:
             continue
         col, lat = s["colector"], s["latido"] or {}
-        print(f"{s['sensor_id']}: colector={col['state']}"
+        print(f"{s['sensor_id']}: credencial={s['credencial']} · colector={col['state']}"
               + (f" desde {rfc3339(col['since'])}" if col["since"] else "")
               + f" · latido: producidos={lat.get('produced', '?')} en_cola={lat.get('queued', '?')}"
               f" perdidos={lat.get('lost', '?')}{' (magnitud desconocida)' if lat.get('lost_unknown') else ''}"

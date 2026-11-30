@@ -23,6 +23,13 @@ que actúa en el siguiente lote incluso sobre una conexión abierta, una transac
 recibo Ed25519. La identidad es (tenant, sensor) del certificado: el mismo `sensor_id` en dos tenants son dos
 sensores.
 
+Gestión (`admin.py`, `oidc.py`): API distinta del buzón de sensores, en otra dirección y puerto. Autentica
+con un token OIDC del IdP del cliente (ES256/RS256 del JWKS configurado; nunca `none` ni HMAC). El tenant sale
+del token y un objeto ajeno responde igual que uno inexistente. Roles → permisos: `operator` fleet.read,
+`responder` fleet.read + fleet.revoke, `admin` fleet.read + fleet.write, `analyst` events.read. Revocar y dar de
+alta exigen MFA reciente (`amr` con `mfa`, `auth_time` de menos de 15 min). Cada escritura, permitida o
+denegada, queda en `admin_actions` con actor, tenant, operación, objetivo y contexto MFA.
+
 Con `--collector https://… --sensor-dir DIR` el listener entrega la cola en segundo plano y reintenta
 los mismos bytes si el colector no responde.
 
