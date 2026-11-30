@@ -4,8 +4,9 @@
 # Escenarios, cada uno con una comparación exacta sobre los event_id emitidos (_id en OpenSearch):
 #   1) la misma línea en dos posiciones del fichero = dos eventos
 #   2) rotación (cowrie.json -> cowrie.json.1 + fichero nuevo): solo se emite lo nuevo
-#   3) reinicio con los checkpoints perdidos (ACK perdido): se relee todo y los event_id son los
-#      mismos, así que OpenSearch los sobrescribe (_id) y no hay duplicados
+#   3) reinicio con los checkpoints perdidos (lo que pasa cuando un ACK no llega: lo no confirmado
+#      se relee): los event_id son los mismos, así que en OpenSearch el _id no duplica
+#   4) reutilización del fichero (copytruncate): otro contenido en el offset 0 es otra ocurrencia
 set -euo pipefail
 cd "$(dirname "$0")/.."
 IMAGE="timberio/vector:0.43.1-debian"   # misma versión que compose.yml
@@ -13,8 +14,8 @@ TIMEOUT="${IDENTITY_TIMEOUT:-60}"
 
 W="$(mktemp -d)"; chmod 755 "$W"
 stop() {
-  [ -n "${cid:-}" ] && docker rm -f "$cid" >/dev/null 2>&1; cid=""
-  if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; fi; pid=""
+  if [ -n "${cid:-}" ]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi; cid=""
+  if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; pid=""
 }
 cleanup() { stop; rm -rf "${W:?}"; }
 trap cleanup EXIT
@@ -75,6 +76,11 @@ rm -rf "${W:?}/data"; mkdir -p "$W/data"; chmod a+rwX "$W/data"
 start; wait_rows 8
 expect "filas emitidas (todo se relee)" "$(rows)" 8
 expect "event_id distintos (el replay no crea eventos)" "$(ids)" 4
+
+echo "4) Reutilización del fichero: mismo offset, otro contenido"
+: > "$C/cowrie.json"; line 4 oracle > "$C/cowrie.json"
+wait_rows 9
+expect "event_id distintos (el offset 0 reutilizado no colisiona)" "$(ids)" 5
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "RESULTADO: TODO OK"; exit 0; else echo "RESULTADO: ${FAILS} fallos"; exit 1; fi

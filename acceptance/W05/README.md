@@ -56,11 +56,11 @@ registro crece con cada uno.
 | Comprobación | Resultado |
 |---|---|
 | Antes: la misma línea Cowrie dos veces en el fichero | Un solo `event_id` (hash de la línea): la segunda ocurrencia sobrescribía la primera |
-| Después: `vector test`, tres casos con la misma línea en `offset` 0, 4096 y otra vez 0 | `event_id` esperados calculados fuera de Vector; 0 y 4096 distintos, el replay de 0 idéntico |
-| `tests/occurrence_identity.sh` (configuración real, Vector 0.43.1) | 3 líneas (2 idénticas) → 3 `event_id`; rotación `cowrie.json` → `cowrie.json.1` + fichero nuevo → solo 1 fila nueva; reinicio con los checkpoints borrados → 8 filas emitidas y 4 `event_id`: el replay no crea eventos |
+| Después: `vector test`, la misma línea en `offset` 0 y 4096 | `event_id` esperados fijos, calculados fuera de Vector: distintos entre sí y estables entre ejecuciones |
+| `tests/occurrence_identity.sh` (configuración real, Vector 0.43.1) | 3 líneas (2 idénticas) → 3 `event_id`; rotación `cowrie.json` → `cowrie.json.1` + fichero nuevo → solo 1 fila nueva; reinicio con los checkpoints borrados → 8 filas emitidas y 4 `event_id`: el replay no crea eventos; fichero reutilizado (truncado y reescrito) con otro contenido en el offset 0 → 5 `event_id`, sin colisión |
 | `tests/classify_samples.sh` sobre `sample-logs/` | `CUADRA` y baseline `winnie-legacy-1.2.0` idéntico (6001 eventos): la identidad no cambia la clasificación |
 | Rojo antes de implementar: los tests nuevos sobre el código base (W05a) | 7 fallan: el mismo `event_id` en offset 0 y 4096, `ssh` donde se espera `unknown`, sin `producer/1` ni `received`. `occurrence_identity.sh` sobre la base: 3 fallos (2 `event_id` para 3 líneas) |
-| `vector test` (sin GeoIP) | 50 casos pasan (6 nuevos; `comando_cowrie_sigue_siendo_post_exploitation` ahora espera `service = unknown`) |
+| `vector test` (sin GeoIP) | 51 casos pasan (7 nuevos; `comando_cowrie_sigue_siendo_post_exploitation` ahora espera `service = unknown`) |
 | `python -m unittest discover -s tests` | OK |
 | `ruff check .` | Sin hallazgos |
 
@@ -69,16 +69,20 @@ registro crece con cada uno.
 | Escenario | Cobertura |
 |---|---|
 | Línea idéntica en otra posición | Corte 2: dos eventos |
-| Reinicio, ACK perdido | Corte 2: replay con los checkpoints borrados, mismos `event_id` |
+| Reinicio, ACK perdido | Corte 2: reinicio con los checkpoints borrados, que es lo que deja un ACK que no llega (lo no confirmado se relee): mismos `event_id`. Contra un sink de fichero; en OpenSearch la deduplicación es el `_id` |
 | Rotación | Corte 2: sin relectura ni eventos nuevos de lo ya leído |
 | Rechazo del bulk | Corte 1: `accounting.py` lo cuenta y declara desconocida la pérdida por fuente |
-| Colisión | Ver límites |
+| Colisión | Corte 2: un fichero reutilizado con otro contenido en el mismo offset no colisiona; el caso residual, en límites |
 | Cuota de subida, error de disco | Corte 3 |
 | Lector N−1 y reversión por alias | Corte 2: índices por perfil y adaptador; `e2e_check.sh` paso 9 saca los índices nuevos del alias (0 eventos visibles) y los restaura |
 
 ### Límites conocidos
 
+- Revisión del corte con `code-review` (estándares y spec). Corregido: `lt` reutilizado en `normalize_opencanary.vrl` (un POST HTTP sin `utc_time` salía como GET), Cowrie sin sesión ni protocolo iba a la cola de errores en vez de `service = unknown`, UUID del productor en mayúsculas descartado, perfil sin sanear en el nombre de índice, limpieza del harness bajo `set -e`, alias no restaurado si `e2e_check.sh` se interrumpe en el paso 9. Cada corrección con su caso, rojo antes y verde después.
 - Colisión residual: dos líneas del mismo productor y ejecución, byte a byte idénticas (marca de tiempo en microsegundos incluida) y en el mismo offset de dos ficheros distintos, comparten `event_id`. Vector ya trata como el mismo fichero dos ficheros con la misma primera línea; la cola atómica de identidad y registro que pide el diseño para el streaming nuevo no existe en este adaptador legado.
 - Un replay sobrescribe el documento con los mismos datos salvo `ingest.received_at`, que pasa a ser el del replay.
 - Lector N−1: la migración es aditiva (solo campos nuevos). Los `event_id` del adaptador anterior (hash de la línea) no coinciden con los nuevos: reprocesar los mismos ficheros con ambas versiones da documentos distintos, cada uno en los índices de su versión. Revertir saca del alias los de la versión nueva, así que no se mezclan en la lectura.
 - La clase de procedencia «importado histórico» no existe aún en este adaptador: solo `synthetic` y `live`.
+- «Conflicto nunca sobrescribe» (requisites P1): el sink sigue con `action: index`. Un replay sobrescribe la misma ocurrencia con los mismos datos; un UUID del productor web reutilizado con otro contenido sobrescribiría el documento anterior sin incidencia. La prueba de conflicto pertenece a H01 («Camino mínimo IT … duplicado, conflicto», design.md §4), con el colector y la autoridad PostgreSQL; aquí no se cambia a `create` porque Vector 0.43 contaría cada replay como rechazo y la contabilidad declararía desconocida la pérdida.
+- La identidad incluye `ingest.run_id` y no un digest del fichero: el mismo lote importado en dos ejecuciones da dos conjuntos de eventos, cada uno contado contra su manifiesto (las ejecuciones no se mezclan por diseño). Vector no expone un digest del fichero; el hash de contenido en la clave es lo que separa contenidos distintos en un offset reutilizado.
+- No se guarda versión de contrato: estos eventos son del adaptador legado (`ingest.adapter`), no del envelope `schema_version` 1.0 del diseño, que llega con H01.

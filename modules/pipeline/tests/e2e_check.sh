@@ -105,10 +105,12 @@ PROFILE="$(jget profile 2>/dev/null || echo synthetic)"
 W="honeypot-events-${PROFILE}-legacy2-*"
 N=$(os POST "/${W}/_count" "$(q '')" | num)
 [ "${N:-x}" = "$TOTAL" ] && ok "los ${TOTAL} eventos de la ejecución están en ${W}" || fail "${N:-?} de ${TOTAL} en ${W}"
+restore_alias() { os POST /_aliases "{\"actions\":[{\"add\":{\"index\":\"${W}\",\"alias\":\"honeypot-events\"}}]}" >/dev/null; }
+trap 'restore_alias; rm -f "$METRICS"' EXIT
 os POST /_aliases "{\"actions\":[{\"remove\":{\"index\":\"${W}\",\"alias\":\"honeypot-events\"}}]}" >/dev/null
 N=$(os POST /honeypot-events/_count "$(q '')" | num)
 [ "${N:-x}" = "0" ] && ok "sin esos índices, el alias no ve nada de la ejecución (vuelta al lector N-1)" || fail "el alias aún ve ${N:-?} eventos"
-os POST /_aliases "{\"actions\":[{\"add\":{\"index\":\"${W}\",\"alias\":\"honeypot-events\"}}]}" >/dev/null
+restore_alias; trap 'rm -f "$METRICS"' EXIT
 N=$(os POST /honeypot-events/_count "$(q '')" | num)
 [ "${N:-x}" = "$TOTAL" ] && ok "restaurado el alias: ${TOTAL} eventos" || fail "tras restaurar, ${N:-?} de ${TOTAL}"
 

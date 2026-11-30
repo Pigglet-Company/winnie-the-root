@@ -727,7 +727,8 @@ tests:
   # ------------------------------------------------- IDENTIDAD DE LA OCURRENCIA (W05)
   # event_id = hash(occurrence/1 | productor | ejecución | posición | sha256 del contenido).
   # La misma línea en dos posiciones del fichero son dos eventos (dos event_id distintos);
-  # releer la misma posición (replay, checkpoint perdido) da exactamente el mismo event_id.
+  # releer la misma posición (replay, checkpoint perdido) da el mismo event_id: el valor esperado es
+  # fijo, así que el caso del offset 0 ya prueba el replay (tests/occurrence_identity.sh lo ensaya).
   # Los valores esperados se calculan fuera de Vector con la misma fórmula.
   - name: identidad_linea_identica_en_offset_0
     inputs:
@@ -771,27 +772,6 @@ tests:
               assert_eq!(.ingest.run_id, "live")
               assert_eq!(.ingest.provenance, "live")
 
-  - name: identidad_replay_del_offset_0_da_el_mismo_event_id
-    inputs:
-      - insert_at: norm_cowrie
-        type: log
-        log_fields:
-          offset: 0
-          message: |-
-            {"eventid":"cowrie.login.failed","username":"root","password":"123456","message":"login failed","sensor":"hp-cowrie","timestamp":"2026-11-23T12:00:00.000000Z","src_ip":"203.0.113.7","session":"0a0b0c0d0e0f"}
-    outputs:
-      - extract_from: classify
-        conditions:
-          - type: vrl
-            source: |
-              assert_eq!(.event_id, "b7225e7a-d9f1-437c-a34d-b5e367194ddb")
-              assert_eq!(.doc_id, .event_id)
-              assert_eq!(.ingest.identity, "occurrence/1")
-              assert_eq!(.ingest.offset, 0)
-              assert_eq!(.ingest.raw_sha256, "6f08749b09ce7bfd8123d267fac427a9c02972c36ee898d85c2a84de94ab8662")
-              assert_eq!(.ingest.run_id, "live")
-              assert_eq!(.ingest.provenance, "live")
-
   - name: identidad_del_productor_web_se_conserva
     inputs:
       - insert_at: norm_web
@@ -799,13 +779,13 @@ tests:
         log_fields:
           offset: 77
           message: |-
-            {"@timestamp":"2026-11-23T10:30:00.100Z","event_id":"22222222-2222-4222-8222-222222222222","honeypot":"web","service":"http","event_type":"request","src_ip":"103.5.6.7","http":{"method":"GET","path":"/","user_agent":"Mozilla/5.0"}}
+            {"@timestamp":"2026-11-23T10:30:00.100Z","event_id":"22222222-2222-4222-8222-22222222ABCD","honeypot":"web","service":"http","event_type":"request","src_ip":"103.5.6.7","http":{"method":"GET","path":"/","user_agent":"Mozilla/5.0"}}
     outputs:
       - extract_from: classify
         conditions:
           - type: vrl
             source: |
-              assert_eq!(.event_id, "22222222-2222-4222-8222-222222222222")
+              assert_eq!(.event_id, "22222222-2222-4222-8222-22222222abcd")   # UUID en mayúsculas: se conserva, normalizado
               assert_eq!(.ingest.identity, "producer/1")
               assert_eq!(.ingest.offset, 77)
 
@@ -841,3 +821,33 @@ tests:
               assert_eq!(.observed.local_time, "2026-11-23T13:00:00.000")
               assert!(."@timestamp" != "2026-11-23T13:00:00.000Z")
               assert_eq!(.idx, "honeypot-events-unknown-legacy2-2026.11.23")   # estable ante un replay otro día
+
+  - name: opencanary_post_http_solo_local_time_sigue_siendo_post
+    inputs:
+      - insert_at: norm_opencanary
+        type: log
+        log_fields:
+          message: |-
+            {"dst_host":"172.30.0.20","dst_port":80,"local_time":"2026-11-23 13:05:00.000000","logdata":{"PATH":"/index.html","USERAGENT":"Mozilla/5.0","USERNAME":"admin","PASSWORD":"admin"},"logtype":3001,"node_id":"hp-opencanary","src_host":"198.51.100.41","src_port":40001}
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.http.method, "POST")
+              assert_eq!(.time_basis, "received")
+
+  - name: cowrie_sin_sesion_ni_protocolo_tiene_servicio_unknown
+    inputs:
+      - insert_at: norm_cowrie
+        type: log
+        log_fields:
+          message: |-
+            {"eventid":"cowrie.login.failed","username":"root","password":"x","message":"login failed","sensor":"hp-cowrie","timestamp":"2026-11-23T12:02:00.000000Z","src_ip":"203.0.113.10"}
+    outputs:
+      - extract_from: classify
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.service, "unknown")
+              assert!(!exists(.session_id))

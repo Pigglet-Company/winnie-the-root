@@ -22,8 +22,9 @@ ts = parse_timestamp!(string!(n."@timestamp"), "%+")
 # El señuelo web asigna un UUID por petición al registrarla: esa es la identidad de la ocurrencia.
 # Sin él, stamp_ingest la deriva de la posición en el fichero (como en Cowrie y OpenCanary).
 .ingest = {"offset": pos, "raw_sha256": sha2(raw_line, variant: "SHA-256")}
-eid = string(.event_id) ?? ""
+eid = downcase(string(.event_id) ?? "")
 if match(eid, r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') {
+  .event_id = eid
   .ingest.identity = "producer/1"
 } else {
   del(.event_id)

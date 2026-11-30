@@ -214,6 +214,6 @@ if day == "" {
 # el alias de lectura honeypot-events los une y revertir una versión es sacar sus índices del alias,
 # sin mezclar datos de perfiles ni de versiones. Los índices anteriores (honeypot-events-AAAA.MM.DD)
 # son los del lector N-1.
-profile = string(.ingest.profile) ?? "unknown"
+profile = replace(downcase(string(.ingest.profile) ?? "unknown"), r'[^a-z0-9_]', "_")   # nombre de índice válido
 adapter = replace(string(.ingest.adapter) ?? "unknown", "winnie-legacy/", "legacy")
 .idx = "honeypot-events-" + profile + "-" + adapter + "-" + replace(day, "-", ".")

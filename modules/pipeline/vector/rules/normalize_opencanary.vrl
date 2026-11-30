@@ -86,11 +86,11 @@ if et != "ignore" {
     ."@timestamp" = format_timestamp!(ts, "%Y-%m-%dT%H:%M:%S%.3fZ")
     .time_basis = "observed"
   } else {
-    lt = string!(n.local_time)
-    lts = parse_timestamp!(lt, "%Y-%m-%d %H:%M:%S%.f")   # sigue siendo inválida si no es una fecha
+    local_time = string!(n.local_time)
+    local_ts = parse_timestamp!(local_time, "%Y-%m-%d %H:%M:%S%.f")   # sigue siendo inválida si no es una fecha
     ."@timestamp" = format_timestamp!(now(), "%Y-%m-%dT%H:%M:%S%.3fZ")
     .time_basis = "received"
-    .observed = {"local_time": format_timestamp!(lts, "%Y-%m-%dT%H:%M:%S%.3f"), "zone": "unknown"}
+    .observed = {"local_time": format_timestamp!(local_ts, "%Y-%m-%dT%H:%M:%S%.3f"), "zone": "unknown"}
   }
 
   # Posición en el fichero y hash del contenido, por separado: stamp_ingest (vector.yaml) deriva de

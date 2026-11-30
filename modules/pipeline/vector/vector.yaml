@@ -87,6 +87,9 @@ transforms:
             session_count = 0
           end
         end
+        if log.service == nil then
+          log.service = "unknown"   -- sin sesión ni protocolo: no se supone ninguno
+        end
         emit(event)
       end
 
