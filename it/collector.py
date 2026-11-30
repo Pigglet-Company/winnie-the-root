@@ -173,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             self.batches()
         elif self.path == "/v1/enroll":
             self.enroll()
+        elif self.path == "/v1/renew":
+            self.renew()
         else:
             self.reply(404, {"error": "not_found"}, close=True)
 
@@ -187,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
         if not (cn and org) or not self.store.cert_active(format(cert.serial_number, "x"), org[0].value, cn[0].value):
             self.reply(403, {"error": "certificate_not_active"}, close=True)
             return None
-        return {"tenant_id": org[0].value, "sensor_id": cn[0].value,
+        return {"tenant_id": org[0].value, "sensor_id": cn[0].value, "serial": format(cert.serial_number, "x"),
                 "peer_cert_sha256": hashlib.sha256(der).hexdigest()}
 
     def batches(self) -> None:
@@ -227,6 +229,29 @@ class Handler(BaseHTTPRequestHandler):
         pem = serialization.Encoding.PEM
         self.reply(200, {"cert": cert.public_bytes(pem).decode(),
                          "ca": self.pki.ca_cert.public_bytes(pem).decode()})
+
+
+    def renew(self) -> None:
+        """Renovación con el certificado vigente: misma identidad, certificado nuevo, el anterior se retira.
+        Un sensor revocado no puede renovar: necesita un alta nueva."""
+        ident = self.identity()
+        if ident is None:
+            return
+        body = self.read_json(MAX_ENROLL)
+        if body is None:
+            return
+        if not isinstance(body, dict) or not isinstance(body.get("csr"), str):
+            self.reply(400, {"error": "malformed"}, close=True)
+            return
+        try:
+            cert = self.pki.sign_csr(body["csr"].encode(), ident["tenant_id"], ident["sensor_id"])
+        except ValueError:
+            self.reply(400, {"error": "csr_invalid"}, close=True)
+            return
+        self.store.replace_cert(ident["serial"], format(cert.serial_number, "x"), ident["tenant_id"],
+                                ident["sensor_id"], cert.not_valid_after_utc)
+        log.info("renovación de sensor %s/%s", ident["tenant_id"], ident["sensor_id"])
+        self.reply(200, {"cert": cert.public_bytes(serialization.Encoding.PEM).decode()}, close=True)
 
 
 class Server(ThreadingHTTPServer):
