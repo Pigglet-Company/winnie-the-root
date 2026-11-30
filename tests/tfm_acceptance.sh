@@ -1,22 +1,33 @@
 #!/usr/bin/env bash
 # tests/tfm_acceptance.sh - aceptación W06 en tiempo de ejecución, para CI o para un segundo operador.
-#   WINNIE_DISPOSABLE_HOST=1 ./tests/tfm_acceptance.sh [--record FICHERO]
-# SOLO en un host o proyecto DESECHABLE: aplica la contención de salida con sudo (iptables), arranca
-# el perfil full, lo para, lo rearranca y al final BORRA sus datos (down.sh full --purge).
-# Pasos: sockets solo en 127.0.0.1 y salida cerrada; una interacción ficticia marcada por servicio
+#   WINNIE_DISPOSABLE_HOST=1 ./tests/tfm_acceptance.sh [--record FICHERO] [--shots DIRECTORIO]
+# SOLO en un host o proyecto DESECHABLE: arranca el perfil synthetic y lo borra; aplica la contención
+# de salida con sudo (iptables), arranca el perfil full, lo para, lo rearranca y al final BORRA sus
+# datos (down.sh full --purge). --shots guarda capturas del dashboard (datos sintéticos) y de la web
+# señuelo (necesita Chrome o Chromium).
+# Pasos: synthetic cuadra con su manifiesto; sockets solo en 127.0.0.1 y salida cerrada; una interacción ficticia marcada por servicio
 # (SSH, Telnet, FTP, MySQL, Redis, HTTP); una sesión seguida de la línea fuente al export; latido,
 # silencio (señuelo y pipeline), hueco y reanudación; parada, rearranque y limpieza.
 # Escribe el registro (versiones, recuentos, resultado de cada paso) en --record; si un paso falla,
 # el registro dice cuál y el script sale con 1.
 set -uo pipefail
+RECORD="acceptance-W06-$(date -u +%Y%m%dT%H%M%SZ).md"
+SHOTS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --record) RECORD="${2:?falta el fichero de --record}"; shift 2 ;;
+    --shots) SHOTS="${2:?falta el directorio de --shots}"; shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "opción desconocida: $1" >&2; exit 2 ;;
+  esac
+done
+RECORD="$(realpath -m "$RECORD")"                  # relativo al directorio de quien lo lanza
+[ -z "$SHOTS" ] || { SHOTS="$(realpath -m "$SHOTS")"; mkdir -p "$SHOTS"; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
 # shellcheck source=../scripts/lib/contract.sh
 . "$ROOT/scripts/lib/contract.sh"
 
-RECORD="acceptance-W06-$(date -u +%Y%m%dT%H%M%SZ).md"
-[ "${1:-}" = "--record" ] && RECORD="${2:?falta el fichero de --record}"
-[ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ] && { sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
 [ "${WINNIE_DISPOSABLE_HOST:-0}" = 1 ] || { echo "Solo en un host desechable: exporta WINNIE_DISPOSABLE_HOST=1" >&2; exit 2; }
 for bin in docker ssh python3 curl sudo ss; do command -v "$bin" >/dev/null || { echo "falta '$bin'" >&2; exit 2; }; done
 
@@ -46,6 +57,15 @@ healthy() { local c; for c in hp-cowrie hp-opencanary hp-web pl-opensearch; do
   [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c" 2>/dev/null)" = healthy ] || return 1; done; }
 visibility() { python3 modules/pipeline/tools/visibility.py --since "$1"; }
 state_of() { awk -v s="$1" '$1 == s {print $2}' "$2"; }
+shot() {   # shot URL NOMBRE [ANCHO,ALTO] [ms]: captura con Chrome sin cabeza en $SHOTS/NOMBRE.png
+  [ -n "$SHOTS" ] || return 0
+  local chrome
+  chrome="$(command -v google-chrome || command -v chromium || command -v chromium-browser)" \
+    || { echo "  sin Chrome/Chromium para --shots"; return 1; }
+  "$chrome" --headless=new --disable-gpu --hide-scrollbars --window-size="${3:-1400,900}" \
+    --virtual-time-budget="${4:-5000}" --screenshot="$SHOTS/$2.png" "$1" >/dev/null 2>&1
+  [ -s "$SHOTS/$2.png" ] && echo "  captura: $2.png"
+}
 
 cleanup() {
   ./scripts/down.sh full --purge >/dev/null 2>&1
@@ -54,9 +74,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# ------------------------------------------------------------------ 0. perfil synthetic por su entrada
+synthetic() {
+  local real
+  sudo sysctl -qw vm.max_map_count=262144
+  bash scripts/init.sh && ./scripts/up.sh synthetic && bash modules/pipeline/tests/e2e_check.sh || return 1
+  real="$(count '{"bool":{"must_not":{"term":{"ingest.provenance":"synthetic"}}}}')"
+  echo "  documentos que no son sintéticos en el perfil synthetic: $real"
+  [ "$real" = 0 ] || return 1
+  shot "http://127.0.0.1:5601/app/dashboards#/view/hp-dashboard?_g=(time:(from:now-30d,to:now))" \
+    dashboard 1600,2400 60000 || return 1
+  ./scripts/down.sh synthetic --purge >/dev/null
+}
+step "Arranque synthetic: cuadra con su manifiesto y todo lo indexado es sintético" synthetic
+
 # ------------------------------------------------------------------ 1. arranque por la entrada documentada
 start() {
-  sudo sysctl -qw vm.max_map_count=262144
   bash scripts/init.sh && sudo bash "$FW" && ./scripts/up.sh full && wait_for 300 healthy
 }
 step "Arranque full con contención (init, egress-firewall, up.sh full)" start
@@ -143,7 +176,7 @@ indexed() {
   interact
   wait_for 120 all_indexed; local rc=$? s
   for s in ssh telnet ftp mysql redis http; do
-    n="$(count "$(q_marked $s)")"; echo "  $s: $n evento(s) con la marca $RUN-$s"; echo "| $s | $n |" >> "$T/counts"
+    local n; n="$(count "$(q_marked $s)")"; echo "  $s: $n evento(s) con la marca $RUN-$s"; echo "| $s | $n |" >> "$T/counts"
   done
   if [ "$rc" != 0 ]; then   # qué registró de verdad cada señuelo para el tráfico de fuera (sin el latido)
     echo "  cowrie.json, tráfico que no es de loopback:"
@@ -153,34 +186,45 @@ for l in sys.stdin:
     e = json.loads(l); print("   ", e.get("eventid"), e.get("src_ip"), e.get("username", ""), e.get("message", "")[:90])' | tail -20
     docker logs hp-cowrie 2>&1 | grep -v "127\.0\.0\.1\|moduli" | tail -40 | sed 's/^/    cowrie: /'
   fi
+  shot "http://127.0.0.1:8080/" web-inicio || rc=1   # tras la marca HTTP; la web vuelve a cero_eventos antes del paso 5
+  shot "http://127.0.0.1:8080/login" web-login || rc=1
   return $rc
 }
 step "Un evento nuevo por SSH, Telnet, FTP, MySQL, Redis y HTTP (marca $RUN)" indexed
 
 # ------------------------------------------------------------------ 4. una sesión de la fuente al export
 trace() {
-  local line sha doc sid
+  local line sha doc fields sid rid prov q
   line="$(docker run --rm -v honeylogs-cowrie:/v:ro "$BB" cat /v/cowrie.json | grep -F "\"$RUN-ssh\"" | grep -F cowrie.login.failed | head -1)"
   [ -n "$line" ] || { echo "  sin línea fuente en cowrie.json"; return 1; }
   echo "  fuente: cowrie.json, cowrie.login.failed con usuario $RUN-ssh"
   sha="$(printf '%s' "$line" | sha256sum | cut -d' ' -f1)"
   doc="$(os POST /honeypot-events/_search "{\"query\":{\"term\":{\"ingest.raw_sha256\":\"$sha\"}}}")"
-  read -r sid rid prov <<<"$(python3 -c 'import json,sys; h=json.load(sys.stdin)["hits"]["hits"][0]["_source"]
-print(h["session_id"], h["rule"]["id"], h["ingest"]["provenance"])' <<<"$doc")" || { echo "  sin documento con raw_sha256 $sha"; return 1; }
+  fields="$(python3 -c 'import json,sys; h=json.load(sys.stdin)["hits"]["hits"][0]["_source"]
+print(h["session_id"], h["rule"]["id"], h["ingest"]["provenance"])' <<<"$doc" 2>/dev/null)" \
+    || { echo "  sin documento con raw_sha256 $sha"; return 1; }
+  read -r sid rid prov <<<"$fields"
   echo "  normalizado: ingest.raw_sha256 = sha256 de la línea; session_id $sid; regla $rid; procedencia $prov"
   [ "$rid" = auth.login_attempt ] && [ "$prov" = live ] || return 1
   curl -sf "http://127.0.0.1:5601/api/saved_objects/dashboard/hp-dashboard" | grep -q hp-search-events \
     || { echo "  el dashboard no tiene el panel de eventos"; return 1; }
-  echo "  panel: hp-dashboard incluye hp-search-events sobre el patrón honeypot-events"
+  # El panel de eventos no filtra (consulta vacía sobre honeypot-events): muestra todo documento del índice.
+  q="$(curl -sf "http://127.0.0.1:5601/api/saved_objects/search/hp-search-events" | python3 -c 'import json,sys
+print(json.loads(json.load(sys.stdin)["attributes"]["kibanaSavedObjectMeta"]["searchSourceJSON"])["query"]["query"])')"
+  [ -z "$q" ] && [ "$(count "{\"term\":{\"session_id\":\"$sid\"}}")" -ge 1 ] \
+    || { echo "  la sesión $sid no cae en el panel de eventos (consulta '$q')"; return 1; }
+  echo "  panel: hp-search-events (sin filtro) en hp-dashboard muestra la sesión $sid"
   python3 modules/pipeline/tools/export_events.py --format ndjson --query "session_id:$sid" --out "$T/export.ndjson" >/dev/null
-  python3 - "$T/export.ndjson" "$RUN-ssh" <<'EOF' || return 1
+  python3 - "$T/export.ndjson" "$sid" "$RUN-ssh" <<'EOF' || return 1
 import json, sys
-rows = [json.loads(l) for l in open(sys.argv[1])]
-mine = [r for r in rows if r.get("auth.username") == sys.argv[2]]
+text = open(sys.argv[1]).read()
+rows = [json.loads(l) for l in text.splitlines()]
+mine = [r for r in rows if r.get("session_id") == sys.argv[2] and r.get("rule.id") == "auth.login_attempt"]
 assert mine, "la sesión no sale en el export"
-assert all("auth.password" not in r for r in rows), "el export lleva contraseñas"
-assert mine[0]["rule.id"] == "auth.login_attempt" and mine[0]["ingest.provenance"] == "live"
-print(f"  export: {len(rows)} fila(s) de la sesión, sin contraseña, con rule.id y procedencia")
+assert all("auth.password" not in r and "auth.username" not in r for r in rows), "el export lleva credenciales"
+assert sys.argv[3] not in text, "el usuario probado sale en el export"
+assert mine[0]["ingest.provenance"] == "live"
+print(f"  export: {len(rows)} fila(s) de la sesión, sin usuario ni contraseña probados, con rule.id y procedencia")
 EOF
 }
 step "Sesión SSH seguida: línea fuente → normalización → regla → panel → export" trace
@@ -202,15 +246,17 @@ pipeline_down() {
 step "Cese del pipeline: silencio con los señuelos sanos (causa: pipeline)" pipeline_down
 
 sensor_down() {
+  local down=0
   wait_for 120 healthy
   docker stop hp-opencanary >/dev/null; sleep 45
   visibility 5m | tee "$T/v2"
-  [ "$(state_of opencanary "$T/v2")" = silencio ] && grep '^opencanary ' "$T/v2" | grep -q 'no está en marcha' || return 1
-  [ "$(state_of cowrie "$T/v2")" != silencio ] || return 1
-  docker start hp-opencanary >/dev/null
-  wait_for 120 healthy && sleep 25
+  [ "$(state_of opencanary "$T/v2")" = silencio ] && grep '^opencanary ' "$T/v2" | grep -q 'no está en marcha' \
+    && [ "$(state_of cowrie "$T/v2")" != silencio ] || down=1
+  docker start hp-opencanary >/dev/null      # siempre: los pasos siguientes lo necesitan
+  wait_for 120 healthy && sleep 25 || return 1
   visibility 5m | tee "$T/v3"
-  [ "$(state_of opencanary "$T/v3")" != silencio ] && grep -A3 '^opencanary ' "$T/v3" | grep -q 'hueco .* reanudado' || return 1
+  [ "$down" = 0 ] && [ "$(state_of opencanary "$T/v3")" != silencio ] \
+    && grep -A3 '^opencanary ' "$T/v3" | grep -q 'hueco .* reanudado'
 }
 step "Cese de un señuelo: silencio (causa: señuelo), hueco y reanudación" sensor_down
 

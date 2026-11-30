@@ -189,7 +189,7 @@ panels.append(("search", "hp-search-events", g(0, 88, 48, 22)))
 
 # Fila 8: latido de cada señuelo. Un tramo vacío es un hueco de visibilidad, no «cero ataques»;
 # tools/visibility.py lo diagnostica (silencio, cero eventos, reanudación).
-vis("hp-heartbeat", "Latido de los señuelos (tramo vacío = sin visibilidad)", "histogram",
+vis("hp-latido", "Latido de los señuelos (tramo vacío = sin visibilidad)", "histogram",
     xy_params("histogram"), [COUNT, date_hist("2", "auto"), terms("3", "honeypot", schema="group")],
     g(0, 110, 48, 12), HEALTH_KQL)
 

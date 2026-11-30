@@ -36,34 +36,37 @@ HEALTH_KQL = f"rule.id:({' or '.join(HEALTH_RULES)})"    # KQL (paneles)
 
 
 def diagnose(buckets: list[tuple[datetime, int]], events: int, ever_seen: bool,
-             container: str | None, missed: int = MISSED) -> dict[str, Any]:
+             container: str | None) -> dict[str, Any]:
     """buckets: (inicio del periodo, latidos) en orden; container: healthy/running/exited/absent o None."""
     if not ever_seen:
-        return {"state": "nunca_visto", "since": None, "gaps": [], "cause": "la fuente nunca ha enviado nada"}
-    gaps: list[tuple[datetime, datetime]] = []
+        return {"state": "nunca_visto", "since": None, "huecos": [], "cause": "la fuente nunca ha enviado nada"}
+    huecos: list[tuple[datetime, datetime]] = []
     last: datetime | None = None   # inicio del último periodo con latido
     empty = 0
     for start, count in buckets:
         if count:
-            if empty >= missed and last is not None:
-                gaps.append((last, start))
+            if empty >= MISSED and last is not None:
+                huecos.append((last, start))
             last, empty = start, 0
         else:
             empty += 1
-    if empty >= missed:
+    if empty >= MISSED:
         if container in ("healthy", "running", "starting"):
             cause = "el señuelo está en marcha pero sus latidos no llegan: revisa el pipeline (Vector, OpenSearch)"
         elif container in ("exited", "absent", "unhealthy"):
             cause = f"el señuelo no está en marcha ({container})"
         else:
             cause = "estado del señuelo desconocido"
-        return {"state": "silencio", "since": last, "gaps": gaps, "cause": cause}
-    return {"state": "activo" if events else "cero_eventos", "since": None, "gaps": gaps, "cause": None}
+        return {"state": "silencio", "since": last, "huecos": huecos, "cause": cause}
+    return {"state": "activo" if events else "cero_eventos", "since": None, "huecos": huecos, "cause": None}
 
 
 def container_state(name: str) -> str | None:
-    res = subprocess.run(["docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
-                          name], capture_output=True, text=True)
+    try:
+        res = subprocess.run(["docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                              name], capture_output=True, text=True)
+    except FileNotFoundError:   # sin cliente docker: no se inventa el estado
+        return None
     if res.returncode != 0:
         return "absent" if "No such" in res.stderr else None
     status, _, health = res.stdout.strip().partition(" ")
@@ -74,7 +77,7 @@ def count(query: str) -> int:
     return os_call("POST", "/honeypot-events/_count", {"query": {"query_string": {"query": query}}})["count"]
 
 
-def heartbeats(source: str, since: str) -> list[tuple[datetime, int]]:
+def latidos(source: str, since: str) -> list[tuple[datetime, int]]:
     body = {"size": 0, "query": {"bool": {"must": [
                 {"query_string": {"query": f"honeypot:{source} AND {HEALTH}"}},
                 {"range": {"@timestamp": {"gte": f"now-{since}"}}}]}},
@@ -93,12 +96,12 @@ def main() -> None:
     a = ap.parse_args()
     for source, name in SOURCES.items():
         events = count(f"honeypot:{source} AND NOT {HEALTH} AND @timestamp:>=now-{a.since}")
-        d = diagnose(heartbeats(source, a.since), events, count(f"honeypot:{source}") > 0, container_state(name))
+        d = diagnose(latidos(source, a.since), events, count(f"honeypot:{source}") > 0, container_state(name))
         line = f"{source:<11} {d['state']:<13} eventos={events}"
         if d["since"]:
             line += f" último latido={d['since']:%Y-%m-%dT%H:%M:%SZ}"
         print(line + (f"  ({d['cause']})" if d["cause"] else ""))
-        for begin, end in d["gaps"]:
+        for begin, end in d["huecos"]:
             print(f"{'':<11} hueco {begin:%H:%M:%S}Z → reanudado {end:%H:%M:%S}Z")
 
 

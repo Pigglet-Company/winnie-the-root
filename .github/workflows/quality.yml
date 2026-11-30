@@ -86,11 +86,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: TFM acceptance (sockets, six services, session trace, heartbeat, gap, restart, cleanup)
+      - name: TFM acceptance (sockets, six services, synthetic, session trace, latido, hueco, restart, cleanup, screenshots)
         env:
           WINNIE_DISPOSABLE_HOST: "1"   # el runner es desechable: iptables con sudo y down --purge
           WINNIE_OPERATOR: ci
-        run: ./tests/tfm_acceptance.sh --record acceptance-record.md
+        run: ./tests/tfm_acceptance.sh --record acceptance-record.md --shots shots
       - name: Acceptance record
         if: always()
         run: cat acceptance-record.md || true
@@ -98,5 +98,7 @@ jobs:
         if: always()
         with:
           name: acceptance-record
-          path: acceptance-record.md
+          path: |
+            acceptance-record.md
+            shots/
           if-no-files-found: ignore

@@ -154,7 +154,7 @@ reprocesar; el `_id` por ocurrencia evita duplicados al releer).
 python3 tools/export_events.py --format csv --since 7d --out export-7d.csv
 python3 tools/export_events.py --format ndjson --query 'attack_type:sqli' --out export-sqli.ndjson
 ```
-Solo salen los campos autorizados, también en NDJSON: nunca las contraseñas probadas; cada fila dice
+Solo salen los campos autorizados, también en NDJSON: nunca el usuario ni la contraseña probados; cada fila dice
 su clase de procedencia (`ingest.provenance`) y, en CSV, comandos y payloads salen como texto inerte
 ([runbook](../../docs/RUN.md#export-para-el-informe)). *Inspect → Download CSV* en Dashboards no
 aplica ese filtro: no lo uses para el informe.
