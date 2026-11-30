@@ -76,3 +76,25 @@ _Avoid_: parser, versión del pipeline
 **Campo autorizado**:
 Un campo que la política deja salir del sistema en el export para el informe. Las contraseñas probadas nunca lo son: son evidencia.
 _Avoid_: campo público, columna exportable
+
+## Visibilidad
+
+**Latido**:
+Un registro que el propio señuelo deja a intervalos fijos para demostrar que escucha y que lo que registra llega. No es un evento de ataque.
+_Avoid_: heartbeat, ping, evento de salud
+
+**Silencio**:
+Una fuente de la que no llega ningún latido desde hace tres periodos o más. No se sabe qué ha pasado en ese tiempo.
+_Avoid_: caída, cero ataques
+
+**Cero eventos**:
+Una fuente que sigue enviando latidos pero ningún evento: el señuelo escucha y nadie lo ha tocado.
+_Avoid_: silencio, inactividad
+
+**Hueco de visibilidad**:
+Un tramo cerrado de silencio: desde el último latido antes del corte hasta la reanudación.
+_Avoid_: laguna, gap
+
+**Reanudación**:
+El primer latido que llega después de un silencio. Cierra el hueco de visibilidad.
+_Avoid_: recuperación, vuelta

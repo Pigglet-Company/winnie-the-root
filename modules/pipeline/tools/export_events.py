@@ -24,7 +24,7 @@ from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 COLUMNS = ["@timestamp", "event_id", "honeypot", "service", "event_type", "src_ip", "src_port", "dst_port",
-           "session_id", "auth.username", "auth.success", "command", "http.method", "http.path",
+           "session_id", "auth.success", "command", "http.method", "http.path",
            "http.query", "http.user_agent", "http.status", "file.name", "file.sha256", "file.url", "duration_s",
            "geo.country_iso", "geo.country_name", "geo.city", "attack_type", "mitre_technique", "mitre_tactic",
            "rule.id", "ingest.run_id", "ingest.profile", "ingest.provenance", "ingest.raw_sha256"]

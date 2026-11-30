@@ -28,15 +28,19 @@ EVENT = {
 
 
 class ReportExportTest(unittest.TestCase):
-    def test_tested_passwords_never_leave_in_the_report(self):
+    def test_tested_credentials_never_leave_in_the_report(self):
+        # Diseño, tabla de privacidad: usuario y contraseña probados, «Salida sólo en evidence/1».
         self.assertNotIn("auth.password", exp.COLUMNS)
-        self.assertNotIn("hunter2", json.dumps(exp.project(EVENT)))
+        self.assertNotIn("auth.username", exp.COLUMNS)
+        out = json.dumps(exp.project(EVENT))
+        self.assertNotIn("hunter2", out)
+        self.assertNotIn('"root"', out)
 
     def test_ndjson_carries_only_authorized_fields(self):
         rec = exp.project(EVENT)
         self.assertEqual(set(rec), set(exp.COLUMNS))
         self.assertNotIn("raw", rec)
-        self.assertEqual(rec["auth.username"], "root")
+        self.assertIs(rec["auth.success"], False)
 
     def test_each_row_says_whether_it_is_synthetic(self):
         self.assertEqual(exp.project(EVENT)["ingest.provenance"], "synthetic")

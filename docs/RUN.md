@@ -85,6 +85,27 @@ por digest (`imagen:versión@sha256:…`): la misma revisión arranca los mismos
 `tests/test_release.py` falla si alguna referencia pierde su digest. Para actualizar una imagen,
 cambia versión y digest juntos y anota el motivo en el commit.
 
+## Aceptación por un segundo operador
+
+Para que otra persona reproduzca el TFM en su máquina, sin ayuda del autor:
+
+1. Usa una máquina o VM **desechable**: el guion cambia iptables con `sudo` y al final borra los datos
+   de Winnie (`down.sh full --purge`). Necesita Docker con Compose, `ssh`, `curl`, `python3`, `ss`
+   y `sudo`.
+2. Clona la revisión de la release y apunta su SHA: `git rev-parse HEAD`.
+3. Ejecuta, con tu nombre:
+   ```bash
+   WINNIE_DISPOSABLE_HOST=1 WINNIE_OPERATOR="Nombre Apellido" ./tests/tfm_acceptance.sh --record registro.md
+   ```
+   Tarda unos 12 minutos. Arranca primero `synthetic` (cuadra con su manifiesto y solo hay datos
+   sintéticos) y lo borra. Luego arranca `full` con contención y, por cada servicio (SSH, Telnet, FTP, MySQL,
+   Redis, HTTP), deja una interacción ficticia con una marca única de la ejecución. Sigue una sesión
+   desde su fuente hasta el export. Para el pipeline y luego un señuelo para ver silencio,
+   hueco y reanudación. Después para, rearranca y limpia. Con `--shots capturas/` guarda además
+   capturas del dashboard sintético y de la web señuelo (necesita Chrome o Chromium).
+4. Rellena [el acta](../acceptance/W06/acta-segundo-operador.md) con el registro adjunto y fírmala.
+   Si algún paso sale `FALLO`, el acta lo dice tal cual: el cierre del TFM queda abierto.
+
 ## Permisos efectivos y retención local
 
 | Qué | Quién lo lee / escribe | Retención local |
@@ -104,11 +125,32 @@ sintéticos.
 ```bash
 python3 modules/pipeline/tools/export_events.py --format csv --since 7d --out export-7d.csv
 ```
-Sale solo la lista de campos autorizados (`COLUMNS` en el script), también en NDJSON. Las contraseñas
-probadas no salen nunca. Cada fila lleva `ingest.provenance` (`synthetic` o `live`) y
+Sale solo la lista de campos autorizados (`COLUMNS` en el script), también en NDJSON. Usuario y contraseña
+probados no salen nunca (diseño: sólo en evidence/1). Cada fila lleva `ingest.provenance` (`synthetic` o `live`) y
 `ingest.run_id`. En CSV, un comando o payload que empiece por `= + - @` lleva delante un apóstrofo
 para que la hoja de cálculo lo trate como texto. En Dashboards, los paneles de contraseñas, comandos
 y payloads separan cada valor por clase de procedencia: un dato sintético se ve marcado como `synthetic`.
+
+## Latido y visibilidad
+
+El healthcheck de cada señuelo deja un latido cada 10 s desde 127.0.0.1: una conexión en Cowrie, un
+`PING` Redis en OpenCanary y un `GET /` en la web. Las reglas lo marcan `rule.id` `*.sensor_health`;
+los recuentos y series de eventos del dashboard lo dejan fuera y el panel «Latido de los señuelos» lo
+muestra por señuelo. Un tramo vacío en ese panel es un hueco de visibilidad, no «cero ataques».
+
+```bash
+python3 modules/pipeline/tools/visibility.py --since 2h
+```
+Dice, por señuelo, uno de estos estados:
+
+| Estado | Qué significa |
+|---|---|
+| `activo` | Llegan latidos y eventos |
+| `cero_eventos` | Llegan latidos, pero ningún evento: el señuelo escucha y nadie lo ha tocado |
+| `silencio` | Tres o más periodos de 10 s seguidos sin latido hasta ahora. Indica la causa: señuelo parado, o señuelo en marcha y pipeline sin entregar |
+| `nunca_visto` | La fuente no tiene ni un documento indexado |
+
+Debajo lista cada hueco cerrado: último latido antes del corte y periodo en que se reanudó.
 
 ## Avisos importantes
 

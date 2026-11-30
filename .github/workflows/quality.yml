@@ -79,3 +79,26 @@ jobs:
       - name: Stop synthetic run
         if: always()
         run: ./scripts/down.sh synthetic --purge || true
+
+  acceptance:
+    # W06: aceptación en tiempo de ejecución del perfil full (el mismo script que usa un segundo operador)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: TFM acceptance (sockets, six services, synthetic, session trace, latido, hueco, restart, cleanup, screenshots)
+        env:
+          WINNIE_DISPOSABLE_HOST: "1"   # el runner es desechable: iptables con sudo y down --purge
+          WINNIE_OPERATOR: ci
+        run: ./tests/tfm_acceptance.sh --record acceptance-record.md --shots shots
+      - name: Acceptance record
+        if: always()
+        run: cat acceptance-record.md || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-record
+          path: |
+            acceptance-record.md
+            shots/
+          if-no-files-found: ignore

@@ -41,7 +41,7 @@
 # 1) Validación mínima del esquema: lo que falle va a la cola de errores
 # ----------------------------------------------------------------------------
 RULESET = "winnie-legacy"
-RULES_VERSION = "1.2.0"
+RULES_VERSION = "1.3.0"
 
 .event_id = string!(.event_id)
 ."@timestamp" = string!(."@timestamp")
@@ -94,6 +94,12 @@ if et == "auth_attempt" {
   at = "malware_download"
   rid = "file.download"
 
+} else if loopback && includes(["connection", "session_close", "command", "request"], et) {
+  # 3.3a Latido: el healthcheck de cada señuelo deja una conexión y su cierre (Cowrie), un
+  # PING Redis (OpenCanary) o un GET (web) desde loopback. Es salud del sensor, no ataque;
+  # un login desde loopback sigue siendo un intento (3.1).
+  rid = et + ".sensor_health"
+
 } else if et == "command" {
   # 3.3b Comandos. Redis conserva la semántica de su servicio: es un comando del
   # protocolo Redis (sin login ni shell), y el señuelo solo lo emula, así que no
@@ -111,13 +117,9 @@ if et == "auth_attempt" {
   }
 
 } else if et == "connection" {
-  # 3.3c Conexión sin autenticar; el healthcheck del sensor no es reconocimiento
-  if loopback {
-    rid = "connection.sensor_health"
-  } else {
-    at = "recon_scan"
-    rid = "connection.unauthenticated"
-  }
+  # 3.3c Conexión sin autenticar
+  at = "recon_scan"
+  rid = "connection.unauthenticated"
 
 } else if et == "request" {
   # 3.4 Peticiones web: se evalúan todas y la precedencia elige attack_type
