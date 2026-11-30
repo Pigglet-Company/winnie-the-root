@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -82,8 +82,9 @@ def heartbeats(source: str, since: str) -> list[tuple[datetime, int]]:
                                               "min_doc_count": 0,
                                               "extended_bounds": {"min": f"now-{since}", "max": "now"}}}}}
     res = os_call("POST", "/honeypot-events/_search", body)
-    return [(datetime.fromisoformat(b["key_as_string"].replace("Z", "+00:00")), b["doc_count"])
-            for b in res["aggregations"]["b"]["buckets"]]
+    # El último periodo sigue abierto: no cuenta como perdido.
+    return [(datetime.fromtimestamp(b["key"] / 1000, timezone.utc), b["doc_count"])
+            for b in res["aggregations"]["b"]["buckets"]][:-1]
 
 
 def main() -> None:
