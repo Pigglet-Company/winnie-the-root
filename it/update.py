@@ -171,8 +171,9 @@ def install(path: Path, root: Ed25519PublicKey, trust: dict[str, Any], base: Pat
     data = _verified_bytes(ok)
     _readable(ok, base)
     current = state["compat"].get(state["current"]) if state["current"] else None
-    if current and not agent.can_read(ok.compat["queue"]["writes"], current["queue"]["reads"]):
-        raise ReleaseError("no_expand_step")      # la versión en servicio no podría volver a leer la cola
+    if current and any(not agent.can_read(ok.compat[k]["writes"], current.get(k, {"reads": [1, 1]})["reads"])
+                       for k in release.COMPAT_KINDS):
+        raise ReleaseError("no_expand_step")      # la versión en servicio no podría volver a leer sus datos
     signed = base / "signed" / ok.version
     shutil.rmtree(signed, ignore_errors=True)
     os.replace(staged, signed)

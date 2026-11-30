@@ -151,6 +151,21 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(str(e.exception), "schema_incompatible", "antes de expandir no hay vuelta")
         self.assertEqual(self.queue_rows(), before, "ninguna operación toca la cola")
 
+    def test_a_console_schema_change_also_needs_its_expand_step(self):
+        def console(writes, reads):
+            def edit(src):
+                path = src / "it/store.py"
+                path.write_text(path.read_text().replace("CONSOLE_SCHEMA = 1", f"CONSOLE_SCHEMA = {writes}")
+                                .replace("CONSOLE_READS = (1, 1)", f"CONSOLE_READS = {reads}"))
+            return edit
+        self.install(self.release("0.4.0"))
+        with self.assertRaises(release.ReleaseError) as e:
+            self.install(self.release("0.4.2", console(2, (1, 2))))
+        self.assertEqual(str(e.exception), "no_expand_step", "la consola de 0.4.0 no leería su base")
+        self.install(self.release("0.4.1", console(1, (1, 2))))
+        self.assertEqual(self.install(self.release("0.4.2", console(2, (1, 2)))).compat["console"],
+                         {"writes": 2, "reads": [1, 2]})
+
     def test_rollback_only_goes_to_a_version_in_the_allowed_set(self):
         self.install(self.release("0.4.0"))
         before = self.fill_queue()

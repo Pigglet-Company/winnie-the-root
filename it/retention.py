@@ -39,6 +39,7 @@ from psycopg import sql
 
 from agent import rfc3339
 from evidence import RECIPIENT_OBLIGATIONS
+import store
 from store import Store, insert_journal, journal_digest, key_id
 
 DAY = timedelta(days=1)
@@ -109,6 +110,8 @@ INVENTORY: tuple[Kind, ...] = (
          action="keep"),
     Kind("rechazo", "rejections", "operación del cliente", "contadores vigentes del sensor; se sustituyen",
          action="keep"),
+    Kind("versión de esquema", "schema_meta", "operación del cliente",
+         "metadato de la base sin datos de tenant; se sustituye en cada migración", action="keep"),
     Kind("registro de borrados", "deletion_journal", "custodio del tenant",
          "mientras exista una copia restaurable; sólo lápidas sin contenido", action="keep"),
 )
@@ -238,9 +241,11 @@ def backup(st: Store, tenant: str, client: X25519PublicKey, directory: Path) -> 
                                .format(sql.Identifier(t)), (tenant,)).fetchone()[0] for t in TABLES}
         head = c.execute("SELECT coalesce(max(n), 0) FROM deletion_journal WHERE tenant_id=%s",
                          (tenant,)).fetchone()[0]
+        schema = store.console_schema(c)
     path = Path(directory) / f"{tenant}-{backup_id}.wnb"
     header = json.dumps({"format": "winnie-backup/1", "tenant_id": tenant, "backup_id": backup_id,
-                         "created_at": rfc3339(now), "journal_n": head}, sort_keys=True).encode()
+                         "created_at": rfc3339(now), "journal_n": head, "console_schema": schema},
+                        sort_keys=True).encode()
     eph = X25519PrivateKey.generate()
     nonce = os.urandom(12)
     ct = _aead(eph.exchange(client), header).encrypt(nonce, zlib.compress(json.dumps(tables).encode()), header)
@@ -283,6 +288,9 @@ def restore(st: Store, tenant: str, blob: bytes, client: X25519PrivateKey, entri
     """Restaura el backup del tenant con la clave del cliente y reaplica el registro de borrados
     verificado, en una sola transacción. Si algo falla, no queda nada servible."""
     header, tables = _open(blob, tenant, client)
+    schema = header.get("console_schema", 1)          # copias anteriores a H04d: esquema 1
+    if not store.CONSOLE_READS[0] <= schema <= store.CONSOLE_READS[1]:
+        raise RetentionError(f"schema_incompatible:{schema}")
     check_journal(entries, journal_keys)
     if (entries and entries[0]["tenant_id"] != tenant) or len(entries) < header["journal_n"]:
         raise RetentionError("journal_short")

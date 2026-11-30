@@ -387,17 +387,24 @@ def _tar(prefix: str, files: dict[str, bytes], mtime: int) -> bytes:
     return gzip.compress(raw.getvalue(), mtime=0)
 
 
+COMPAT_KINDS = ("queue", "console")
+
+
 def _compat(src: Path) -> dict[str, Any]:
-    """Esquemas de datos que esta versión escribe y sabe leer, tomados del árbol sin ejecutarlo."""
-    consts = {}
-    for node in ast.parse((src / "it/agent.py").read_text()).body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            if node.targets[0].id in ("QUEUE_SCHEMA", "QUEUE_READS"):
-                consts[node.targets[0].id] = ast.literal_eval(node.value)
-    reads = consts.get("QUEUE_READS", (0, -1))
-    if set(consts) != {"QUEUE_SCHEMA", "QUEUE_READS"} or not reads[0] <= consts["QUEUE_SCHEMA"] <= reads[1]:
-        raise ReleaseError("bad_compat")
-    return {"queue": {"writes": consts["QUEUE_SCHEMA"], "reads": list(consts["QUEUE_READS"])}}
+    """Esquemas de datos que esta versión escribe y sabe leer, tomados del árbol sin ejecutarlo:
+    la cola del sensor (it/agent.py) y la base de la consola (it/store.py)."""
+    compat = {}
+    for kind, module, prefix in (("queue", "agent", "QUEUE"), ("console", "store", "CONSOLE")):
+        names, consts = (f"{prefix}_SCHEMA", f"{prefix}_READS"), {}
+        for node in ast.parse((src / f"it/{module}.py").read_text()).body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if node.targets[0].id in names:
+                    consts[node.targets[0].id] = ast.literal_eval(node.value)
+        writes, reads = consts.get(names[0]), consts.get(names[1], (0, -1))
+        if set(consts) != set(names) or not reads[0] <= writes <= reads[1]:
+            raise ReleaseError("bad_compat")
+        compat[kind] = {"writes": writes, "reads": list(reads)}
+    return compat
 
 
 class Built(NamedTuple):
@@ -566,8 +573,8 @@ def verify(release: Path, root: Ed25519PublicKey, trust: dict[str, Any], min_ser
     for name, field in (("sbom.spdx.json", "sbom_sha256"), ("provenance.json", "provenance_sha256")):
         if _sha256(members.get(prefix + name, b"")) != statement[field]:
             raise ReleaseError("bundle_mismatch")
-    # Las releases anteriores a H04c no declaran compatibilidad: su agente escribía y leía el esquema 1.
-    compat = statement.get("compat") or {"queue": {"writes": 1, "reads": [1, 1]}}
+    # Las releases anteriores a H04c (cola) y H04d (consola) no lo declaran: escribían y leían el esquema 1.
+    compat = {kind: {"writes": 1, "reads": [1, 1]} for kind in COMPAT_KINDS} | (statement.get("compat") or {})
     return Verified(statement["version"], statement["channel"], doc["serial"], compat, bundle,
                     statement["bundle"]["sha256"])
 

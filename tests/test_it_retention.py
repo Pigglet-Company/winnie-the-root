@@ -4,6 +4,7 @@ privacidad», tabla de conservación y «Un job aplica expiración…»).
 import json
 import tempfile
 import unittest
+import unittest.mock
 from datetime import timedelta
 from pathlib import Path
 
@@ -162,6 +163,19 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(report["reapplied"]["original"], 7)
         self.assertEqual({x["event_id"] for x in case.reconstruct(st2, "T1", "DEMO-1")["expired"]},
                          set(self.E.values()))
+
+    def test_a_backup_is_only_restored_into_a_console_that_reads_its_schema(self):
+        b = retention.backup(self.st, "T1", self.client.public_key(), self.dir)
+        blob = Path(b["path"]).read_bytes()
+        st2 = self.restored()
+        newer = store.CONSOLE_READS[1] + 1
+        with unittest.mock.patch.object(store, "CONSOLE_READS", (newer, newer)), \
+                self.assertRaises(retention.RetentionError) as e:     # una versión que ya contrajo el esquema
+            retention.restore(st2, "T1", blob, self.client, retention.journal(self.st, "T1"), [self.st.public_key()])
+        self.assertEqual(str(e.exception), f"schema_incompatible:{store.CONSOLE_SCHEMA}")
+        self.assertEqual(self.originals(st2), set(), "nada restaurado")
+        retention.restore(st2, "T1", blob, self.client, retention.journal(self.st, "T1"), [self.st.public_key()])
+        self.assertEqual(self.originals(st2), self.originals(), "la misma versión sí la restaura")
 
     def test_replaying_a_revocation_spares_the_certificate_of_a_later_reenrollment(self):
         self.st.record_cert("serial-1", "T1", "S1", T0 + 30 * DAY)
