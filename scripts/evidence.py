@@ -27,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(os.environ.get("EVIDENCE_DIR", ROOT / "var" / "evidence"))
-BUSYBOX = os.environ.get("BUSYBOX_IMAGE", "busybox:1.36.1")
+BUSYBOX = os.environ.get("BUSYBOX_IMAGE", "busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662")
 TTL_DAYS = int(os.environ.get("EVIDENCE_TTL_DAYS", "90"))
 SHA_NAME = re.compile(r"(^|/)[0-9a-f]{64}$")
 

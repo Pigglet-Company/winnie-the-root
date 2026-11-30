@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Exporta eventos de OpenSearch a NDJSON o CSV para el informe (Python 3.12, solo stdlib).
 
+Sólo salen los campos autorizados de COLUMNS, en ambos formatos. Las contraseñas probadas no salen
+nunca (son evidencia: diseño V2, «Custodia y privacidad»); cada fila dice su procedencia
+(`ingest.provenance`: synthetic o live). En CSV, comandos y payloads se escriben como texto inerte:
+una celda que empiece por = + - @ lleva delante un apóstrofo para que la hoja no la evalúe.
+
 OpenSearch no se publica en el host, así que se consulta con `docker exec pl-opensearch curl`.
 
 Ejemplos:
@@ -19,9 +24,11 @@ from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 COLUMNS = ["@timestamp", "event_id", "honeypot", "service", "event_type", "src_ip", "src_port", "dst_port",
-           "session_id", "auth.username", "auth.password", "auth.success", "command", "http.method", "http.path",
+           "session_id", "auth.username", "auth.success", "command", "http.method", "http.path",
            "http.query", "http.user_agent", "http.status", "file.name", "file.sha256", "file.url", "duration_s",
-           "geo.country_iso", "geo.country_name", "geo.city", "attack_type", "mitre_technique", "mitre_tactic"]
+           "geo.country_iso", "geo.country_name", "geo.city", "attack_type", "mitre_technique", "mitre_tactic",
+           "rule.id", "ingest.run_id", "ingest.profile", "ingest.provenance", "ingest.raw_sha256"]
+FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
 def env_value(key: str) -> str:
@@ -50,7 +57,7 @@ def scan(query: str, since: str | None) -> Iterator[dict[str, Any]]:
         must.append({"query_string": {"query": query}})
     if since:
         must.append({"range": {"@timestamp": {"gte": f"now-{since}"}}})
-    body = {"size": 1000, "sort": ["_doc"], "query": {"bool": {"must": must or [{"match_all": {}}]}}}
+    body = {"size": 1000, "_source": COLUMNS, "sort": ["_doc"], "query": {"bool": {"must": must or [{"match_all": {}}]}}}
     page = os_call("POST", "/honeypot-events/_search?scroll=2m", body)
     while page.get("hits", {}).get("hits"):
         for hit in page["hits"]["hits"]:
@@ -65,6 +72,21 @@ def flat(src: dict[str, Any], col: str) -> Any:
             return ""
         cur = cur[part]
     return cur
+
+
+def project(src: dict[str, Any]) -> dict[str, Any]:
+    """Registro NDJSON del informe: sólo los campos autorizados, con nombre plano."""
+    return {c: flat(src, c) for c in COLUMNS}
+
+
+def inert(value: Any) -> Any:
+    if isinstance(value, str) and value.startswith(FORMULA_START):
+        return "'" + value
+    return value
+
+
+def csv_row(src: dict[str, Any]) -> list[Any]:
+    return [inert(flat(src, c)) for c in COLUMNS]
 
 
 def main() -> None:
@@ -82,9 +104,9 @@ def main() -> None:
             writer.writerow(COLUMNS)
         for src in scan(a.query, a.since):
             if writer:
-                writer.writerow([flat(src, c) for c in COLUMNS])
+                writer.writerow(csv_row(src))
             else:
-                fh.write(json.dumps(src, ensure_ascii=False) + "\n")
+                fh.write(json.dumps(project(src), ensure_ascii=False) + "\n")
             n += 1
     print(f"{n} eventos exportados a {a.out}", file=sys.stderr)
 

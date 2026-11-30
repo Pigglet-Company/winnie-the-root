@@ -10,7 +10,7 @@
 # Docker (imagen fijada) o VECTOR_BIN=<binario>.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-IMAGE="timberio/vector:0.43.1-debian"   # misma versión que compose.yml
+IMAGE="timberio/vector:0.43.1-debian@sha256:0e3603f594a85628536d50aa2fd91128d6518b4967e23f35fd9771817633a743"   # misma versión que compose.yml
 TIMEOUT="${CLASSIFY_TIMEOUT:-180}"
 
 version="$(sed -n 's/^RULES_VERSION = "\(.*\)"$/\1/p' vector/rules/classify.vrl)"

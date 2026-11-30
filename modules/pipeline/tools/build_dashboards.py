@@ -133,22 +133,30 @@ vis("hp-top-ips", "Top IPs atacantes", "table", TABLE,
 vis("hp-countries", "Top países (requiere GeoIP)", "horizontal_bar", xy_params("horizontal_bar", True, False),
     [COUNT, terms("2", "geo.country_name", size=10)], g(35, 29, 13, 15))
 
+# Paneles sensibles (contraseñas, comandos, payloads): cada valor lleva su procedencia, para que un
+# dato sintético nunca se lea como captura real (diseño V2, «Vista del analista»). Los payloads son
+# tablas de texto: nunca se renderizan ni se enlazan.
+PROVENANCE = "ingest.provenance"
+
 # Fila 4: MITRE + credenciales
 vis("hp-mitre-tech", "Top técnicas MITRE ATT&CK", "horizontal_bar", xy_params("horizontal_bar", True, False),
     [COUNT, terms("2", "mitre_technique", size=12)], g(0, 44, 16, 14))
 vis("hp-top-users", "Top usuarios probados", "horizontal_bar", xy_params("horizontal_bar", True, False),
     [COUNT, terms("2", "auth.username", size=12)], g(16, 44, 16, 14))
 vis("hp-top-passwords", "Top contraseñas probadas", "horizontal_bar", xy_params("horizontal_bar", True, False),
-    [COUNT, terms("2", "auth.password", size=12)], g(32, 44, 16, 14))
+    [COUNT, terms("2", "auth.password", size=12), terms("3", PROVENANCE, schema="group", size=2)],
+    g(32, 44, 16, 14))
 
 # Fila 5: comandos y web
 vis("hp-top-commands", "Top comandos ejecutados (SSH/Telnet/Redis)", "table", TABLE,
-    [COUNT, terms("2", "command.keyword", schema="bucket", size=20, label="Comando")], g(0, 58, 24, 15),
+    [COUNT, terms("2", "command.keyword", schema="bucket", size=20, label="Comando"),
+     terms("3", PROVENANCE, schema="bucket", size=2, label="Clase de procedencia")], g(0, 58, 24, 15),
     "event_type:command")
 vis("hp-top-paths", "Top paths (web)", "horizontal_bar", xy_params("horizontal_bar", True, False),
     [COUNT, terms("2", "http.path.keyword", size=12)], g(24, 58, 12, 15), "honeypot:web")
 vis("hp-top-payloads", "Top payloads / querystrings (web)", "table", TABLE,
-    [COUNT, terms("2", "http.query.keyword", schema="bucket", size=15, label="Query")], g(36, 58, 12, 15),
+    [COUNT, terms("2", "http.query.keyword", schema="bucket", size=15, label="Query"),
+     terms("3", PROVENANCE, schema="bucket", size=2, label="Clase de procedencia")], g(36, 58, 12, 15),
     "honeypot:web and http.query:*")
 
 # Fila 6: sesiones (resumen) -> la búsqueda guardada de abajo da el detalle
@@ -167,7 +175,7 @@ objects.append({
     "id": "hp-search-events", "type": "search",
     "attributes": {
         "title": "Detalle de eventos (drill-down por sesión / IP)", "description": "", "hits": 0,
-        "columns": ["session_id", "honeypot", "service", "event_type", "src_ip", "attack_type",
+        "columns": ["ingest.provenance", "session_id", "honeypot", "service", "event_type", "src_ip", "attack_type",
                     "auth.username", "auth.password", "command", "http.path", "http.query"],
         "sort": [["@timestamp", "desc"]], "version": 1,
         "kibanaSavedObjectMeta": {"searchSourceJSON": search_source("")}},

@@ -6,7 +6,7 @@
 #                           con GeoIP: sus casos leen de classify, que va antes de la etapa final
 set -euo pipefail
 cd "$(dirname "$0")/.."
-IMAGE="timberio/vector:0.43.1-debian"   # misma versión que compose.yml
+IMAGE="timberio/vector:0.43.1-debian@sha256:0e3603f594a85628536d50aa2fd91128d6518b4967e23f35fd9771817633a743"   # misma versión que compose.yml
 
 docker run --rm -v "$PWD/vector:/etc/vector:ro" --entrypoint vector "$IMAGE" \
   test /etc/vector/vector.yaml /etc/vector/final_nogeo.yaml /etc/vector/tests.yaml
