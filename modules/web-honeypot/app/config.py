@@ -78,6 +78,7 @@ class Settings:
     max_body_bytes: int = 64 * 1024                 # body máximo (salvo /upload)
     upload_body_overhead_bytes: int = 256 * 1024    # margen multipart sobre max_upload_bytes
     body_read_timeout_s: float = 10.0               # máx. espera por cada trozo de body
+    body_read_deadline_s: float = 30.0              # máx. tiempo para leer el body entero
     request_timeout_s: float = 15.0                 # máx. tiempo total del handler
     rate_limit_per_min: int = 300                   # 0 = sin límite
     rate_limit_burst: int = 100
@@ -114,6 +115,7 @@ class Settings:
             upload_max_total_bytes=_env_int("UPLOAD_MAX_TOTAL_BYTES", d.upload_max_total_bytes),
             max_body_bytes=_env_int("MAX_BODY_BYTES", d.max_body_bytes),
             body_read_timeout_s=_env_float("BODY_READ_TIMEOUT_S", d.body_read_timeout_s),
+            body_read_deadline_s=_env_float("BODY_READ_DEADLINE_S", d.body_read_deadline_s),
             request_timeout_s=_env_float("REQUEST_TIMEOUT_S", d.request_timeout_s),
             rate_limit_per_min=_env_int("RATE_LIMIT_PER_MIN", d.rate_limit_per_min),
             rate_limit_burst=_env_int("RATE_LIMIT_BURST", d.rate_limit_burst),

@@ -38,7 +38,11 @@ acabar indexadas, ignoradas o inválidas. Cada evento indexado lleva `ingest.run
 (`http://pl-vector:9598/metrics`, sin puerto en el host) y `tools/accounting.py` los convierte en
 una tabla por fuente o los compara con un manifiesto (`check`): cualquier diferencia, aunque sea de
 una línea, es un fallo. Si OpenSearch rechaza eventos, Vector solo los cuenta en global y la
-herramienta declara desconocida la pérdida de cada fuente.
+herramienta declara desconocida la pérdida de cada fuente. Lo que el productor no llegó a escribir
+(señuelo web: cola llena, error de disco) no pasa por Vector: el señuelo lo declara en
+`web.loss.jsonl` y `check --producer-losses <ruta>/web.loss.jsonl` lo cuenta como diferencia de esa
+fuente; tras una parada no limpia del productor, o si el registro no está en esa ruta, la pérdida es
+de magnitud desconocida.
 
 ### Identidad de cada ocurrencia
 `event_id` (y el `_id` en OpenSearch) identifica la ocurrencia, no el texto: se deriva del productor,

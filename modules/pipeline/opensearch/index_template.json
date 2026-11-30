@@ -45,7 +45,9 @@
             "name":   { "type": "keyword", "ignore_above": 512 },
             "sha256": { "type": "keyword" },
             "size":   { "type": "long" },
-            "url":    { "type": "keyword", "ignore_above": 2048 }
+            "url":    { "type": "keyword", "ignore_above": 2048 },
+            "disposition": { "type": "keyword" },
+            "reason": { "type": "keyword" }
           }
         },
         "duration_s": { "type": "float" },

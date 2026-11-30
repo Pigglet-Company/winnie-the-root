@@ -6,8 +6,10 @@ registro crece con cada uno.
 | Corte | Alcance | Estado |
 |---|---|---|
 | 1 (W05a) | Generador reproducible con `--as-of`, manifiesto v2 por fuente, `ingest.run_id`, métricas de Vector, contabilidad exacta, ejecuciones sintéticas aisladas | PR #19, CI verde |
-| 2 (W05b) | Identidad por ocurrencia (dos líneas iguales en otra posición no colapsan), hash de contenido aparte, `unknown` sin servicio o zona | En PR |
-| 3 (W05c) | Módulo web: estado de cada subida, plazo absoluto de lectura, pérdida del registro asíncrono contada, lista de proxies | Pendiente |
+| 2 (W05b) | Identidad por ocurrencia (dos líneas iguales en otra posición no colapsan), hash de contenido aparte, `unknown` sin servicio o zona | PR #20, CI verde |
+| 3 (W05c) | Módulo web: estado de cada subida, plazo absoluto de lectura, pérdida del registro asíncrono contada y declarada en la contabilidad | En PR |
+
+La lista de proxies de confianza es de W02 (perímetro web), no de esta unidad.
 
 ## Corte 1
 
@@ -49,7 +51,7 @@ registro crece con cada uno.
 | Entregado | `offset_key` en las tres fuentes; transformación `stamp_ingest` (sustituye a `stamp_run`) con `event_id` `occurrence/1` = sha256(productor \| `ingest.run_id` \| `ingest.offset` \| `ingest.raw_sha256`); hash del contenido aparte; UUID del productor web conservado (`ingest.identity = producer/1`); `ingest.adapter = winnie-legacy/2`, `ingest.provenance` (`synthetic`/`live`) e `ingest.received_at`; índices de escritura `honeypot-events-<perfil>-legacy2-*` bajo el alias de lectura; `GLOSSARY.md` con los términos de la unidad; Cowrie sin connect visto con `service = unknown` (antes `ssh`); OpenCanary sin `utc_time` con `observed.local_time` y zona `unknown`, `@timestamp` de recepción e índice por fecha local; mapeo de los campos nuevos; `tests/occurrence_identity.sh` en CI |
 | Pruebas y resultados | Ver abajo |
 | Bloqueos | Los mismos que el corte 1 (sin Docker local: el replay contra OpenSearch real lo cubre el `_id`, no se ejecuta aquí) |
-| Siguiente acción verificable | Corte 3: una subida que supera la cuota queda como `rejected` con su motivo y la pérdida del registro asíncrono aparece en la contabilidad |
+| Siguiente acción verificable | Corte 3: una subida que supera la cuota queda registrada con su estado y su motivo, y la pérdida del registro asíncrono aparece en la contabilidad |
 
 ### Comprobaciones ejecutadas
 
@@ -73,7 +75,7 @@ registro crece con cada uno.
 | Rotación | Corte 2: sin relectura ni eventos nuevos de lo ya leído |
 | Rechazo del bulk | Corte 1: `accounting.py` lo cuenta y declara desconocida la pérdida por fuente |
 | Colisión | Corte 2: un fichero reutilizado con otro contenido en el mismo offset no colisiona; el caso residual, en límites |
-| Cuota de subida, error de disco | Corte 3 |
+| Cuota de subida, error de disco | Corte 3: `observed` con motivo `quota` o `store_error`; error de disco del registro declarado como pérdida |
 | Lector N−1 y reversión por alias | Corte 2: índices por perfil y adaptador; `e2e_check.sh` paso 9 saca los índices nuevos del alias (0 eventos visibles) y los restaura |
 
 ### Límites conocidos
@@ -86,3 +88,44 @@ registro crece con cada uno.
 - «Conflicto nunca sobrescribe» (requisites P1): el sink sigue con `action: index`. Un replay sobrescribe la misma ocurrencia con los mismos datos; un UUID del productor web reutilizado con otro contenido sobrescribiría el documento anterior sin incidencia. La prueba de conflicto pertenece a H01 («Camino mínimo IT … duplicado, conflicto», design.md §4), con el colector y la autoridad PostgreSQL; aquí no se cambia a `create` porque Vector 0.43 contaría cada replay como rechazo y la contabilidad declararía desconocida la pérdida.
 - La identidad incluye `ingest.run_id` y no un digest del fichero: el mismo lote importado en dos ejecuciones da dos conjuntos de eventos, cada uno contado contra su manifiesto (las ejecuciones no se mezclan por diseño). Vector no expone un digest del fichero; el hash de contenido en la clave es lo que separa contenidos distintos en un offset reutilizado.
 - No se guarda versión de contrato: estos eventos son del adaptador legado (`ingest.adapter`), no del envelope `schema_version` 1.0 del diseño, que llega con H01.
+
+## Corte 3
+
+| Campo | Valor |
+|---|---|
+| Hito activo | W05 corte 3 |
+| SHA | Sobre el corte 2 (`feat/w05b-occurrence-identity`); el commit de la PR se ve en su historial |
+| Entregado | Plazo absoluto de lectura del body (`BODY_READ_DEADLINE_S`, 30 s) además del timeout por trozo; `file.disposition` (`preserved`, `observed`, `rejected`, `expired`) y `file.reason` (`quota`, `store_error`, `size`, `body_limit`, `read_timeout`, `read_deadline`, `disconnect`; `null` si se guardó; `preserved` tras `fsync`) en cada subida, también en las cortadas antes de leer el body; registro de pérdidas `web.loss.jsonl` (fuera del glob de Vector) con el recuento exacto por `event_type` de lo que no llegó a `web.jsonl` (cola llena, error de escritura, evento no serializable), repetido como `ALERTA` en stderr, y alerta `unclean_stop` con `magnitude: unknown` al arrancar tras una parada no limpia o un cierre fallido (marca `web.loss.jsonl.running`); `close()` ya no aborta con la cola llena; `accounting.py check --producer-losses` suma la pérdida declarada a la fuente (también entre varios registros) o la marca desconocida, también si el registro no está; mapeo de `file.disposition` y `file.reason`; términos en `GLOSSARY.md` |
+| Pruebas y resultados | Ver abajo |
+| Bloqueos | Ninguno nuevo; sin Docker local, el contenedor web lo prueba CI |
+| Siguiente acción verificable | W06 |
+
+### Comprobaciones ejecutadas
+
+| Comprobación | Resultado |
+|---|---|
+| Rojo: goteo de un byte por debajo del timeout por trozo | Antes: la petición seguía abierta pasado el plazo. Después: 408 en el plazo absoluto y evento `file_upload` `expired`/`read_deadline` |
+| Rojo: registro saturado (`queue_size=1`, 20000 eventos) | Antes: lo perdido no se contaba y `close()` lanzaba `queue.Full`. Después: escritos + perdidos declarados = enviados, por `event_type` |
+| Rojo: error de disco (`/dev/full`) | Antes: sin rastro de la pérdida. Después: alerta `write_error` con el recuento exacto |
+| Rojo: reinicio tras parada no limpia | Antes: nada. Después: alerta `unclean_stop` con `magnitude: unknown`, sin recuento inventado |
+| Rojo: cuota frente a error al guardar | Antes: sin estado. Después: `observed`/`quota` y `observed`/`store_error`; la guardada, `preserved` con motivo `null` |
+| Rojo: `accounting.py check` con pérdida declarada y con parada no limpia | Antes: `CUADRA`. Después: 13 perdidos en la fuente web y pérdida desconocida, ambos fallo |
+| Rojo (revisión): arranque no limpio tras ~20 min de alertas (más de 64 KiB en el registro) | Antes: no se declaraba (solo se miraban los últimos 64 KiB). Después: `unclean_stop` |
+| Rojo (revisión): cierre que falla al vaciar el fichero | Antes: parecía una parada limpia. Después: el siguiente arranque declara `unclean_stop` |
+| Rojo (revisión): cliente que no envía nada frente a plazo agotado | Antes: los dos `read_deadline`. Después: `read_timeout` y `read_deadline`; desconexión, `disconnect` |
+| Rojo (revisión): alerta de saturación | Antes: solo en `web.loss.jsonl`. Después: también `ALERTA saturation: N eventos perdidos` en stderr |
+| Rojo (revisión): evento no serializable | Antes: aviso por stderr sin contar. Después: pérdida `serialize_error` por `event_type` |
+| Rojo (revisión): dos registros de la misma fuente; registro ausente | Antes: el segundo pisaba al primero; una ruta mal puesta se ignoraba. Después: se suman (4 + 5 = 9); ausente = pérdida desconocida |
+| `vector test` (sin GeoIP) | 52 casos pasan. El nuevo (`file.disposition` y `file.reason` llegan intactos a la salida final) es de regresión: pasa sin cambiar Vector |
+| `pytest` del módulo web (3 veces seguidas, hay un test bajo presión) | 81 pasan, 1 xfail previo |
+| `python -m unittest discover -s tests` | OK |
+| `ruff check modules tests` | Sin hallazgos |
+
+### Límites conocidos
+
+- Revisión del corte con `code-review` (estándares y spec): corregido todo lo marcado como «Rojo (revisión)» arriba, más `docs/overview.md` y el `fsync` antes de `preserved`. No se cambia: la lista de estados se repite en `tests/schema.py` a propósito (validador independiente del contrato); los motivos son cadenas del contrato, sin tipo propio.
+- La pérdida se escribe como mucho una vez por segundo: si el proceso muere entre dos escrituras, la siguiente arrancada la declara de magnitud desconocida, no con un recuento.
+- Si el fichero de eventos no se puede abrir, los eventos van a stderr y cuentan como escritos: no llegan al pipeline. El aviso de arranque lo dice.
+- Sin estado de subida: un multipart que no se puede leer (400) o un POST sin fichero son peticiones (`request`), no subidas; una subida cuyo manejador supera `REQUEST_TIMEOUT_S` (504) tras leer el body entero queda sin `file`.
+- La pérdida del productor no pasa por Vector: hay que pasar `web.loss.jsonl` a `check` con `--producer-losses`. Cowrie y OpenCanary no tienen registro de pérdidas propio.
+- Solo el señuelo web distingue estados de subida; las descargas de Cowrie siguen con su registro nativo.

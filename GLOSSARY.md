@@ -36,6 +36,22 @@ _Avoid_: hora de ingesta
 El valor explícito de un dato que el productor no aporta (zona, servicio, sesión). Nunca se sustituye por un valor supuesto.
 _Avoid_: valor por defecto
 
+**Subida**:
+Un fichero que un atacante intenta entregar a un señuelo. Se registra aunque no llegue a guardarse.
+_Avoid_: upload (como sinónimo de fichero guardado)
+
+**Estado de la subida**:
+Lo que pasó con una subida: preservada (guardada), observada (vista con su hash, no guardada), rechazada (no admitida por tamaño) o expirada (no llegó entera). Si no se guardó, lleva motivo, y un motivo de política (cuota) nunca se confunde con uno de fallo (error de disco).
+_Avoid_: éxito/fallo de la subida
+
+**Pérdida declarada**:
+Las ocurrencias que un productor no llegó a escribir y que él mismo cuenta por tipo. Cuenta como diferencia en la contabilidad de su fuente.
+_Avoid_: descarte silencioso
+
+**Magnitud desconocida**:
+Lo que se declara cuando hubo pérdida pero no se puede contar (el productor murió sin cerrar). No se estima ni se omite.
+_Avoid_: pérdida cero
+
 ## Ejecución y procedencia
 
 **Perfil**:
