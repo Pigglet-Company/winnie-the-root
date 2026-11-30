@@ -34,9 +34,10 @@ import psycopg
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.x509.oid import NameOID
 
+import retention
 from agent import HEARTBEAT_S, MAX_BATCH_BYTES, MAX_ITEMS
 from serving import Bounded
 from store import Store, new_signing_key
@@ -341,6 +342,7 @@ def main() -> None:
         p.add_argument("--dsn", required=True)
         p.add_argument("--tenant", required=True)
         p.add_argument("--sensor", required=True)
+    r.add_argument("--receipt-key", required=True, help="clave del colector: firma la revocación en el registro")
     s = sub.add_parser("serve")
     s.add_argument("--dsn", required=True)
     s.add_argument("--pki", required=True)
@@ -358,7 +360,11 @@ def main() -> None:
         print(f"huella del colector (entrégala al sensor por otro canal): {pki.server_fingerprint()}")
         return
     if a.cmd in ("token", "revoke"):
-        st = Store(a.dsn, "cli", new_signing_key())
+        key = serialization.load_pem_private_key(Path(a.receipt_key).read_bytes(), None) if a.cmd == "revoke" \
+            else new_signing_key()
+        if not isinstance(key, Ed25519PrivateKey):
+            ap.error("la clave de recibos debe ser Ed25519")
+        st = Store(a.dsn, "cli", key)
         st.migrate()
         print(st.create_token(a.tenant, a.sensor) if a.cmd == "token" else f"revocados: {st.revoke(a.tenant, a.sensor)}")
         return
@@ -372,6 +378,7 @@ def main() -> None:
     if pkey is not None and not isinstance(pkey, Ed25519PublicKey):
         ap.error("la clave de perfiles debe ser Ed25519")
     threading.Thread(target=watchdog, args=(st,), daemon=True).start()
+    threading.Thread(target=retention_job, args=(st,), daemon=True).start()
     serve(a.host, a.port, st, Pki(Path(a.pki)), pkey).serve_forever()
 
 
@@ -384,6 +391,20 @@ def watchdog(st: Store, period: float = HEARTBEAT_S) -> None:
                 log.warning("visibilidad: latido vencido, aviso %s", eid)
         except psycopg.Error as e:   # la base no responde: se reintenta en el siguiente periodo
             log.warning("visibilidad: vigilancia aplazada (%s)", type(e).__name__)
+
+
+def retention_job(st: Store, period: float = 3600) -> None:
+    """Caducidad (diseño §10): cada hora aplica los plazos del inventario y anota las lápidas."""
+    while True:
+        try:
+            done = {k: n for k, n in retention.expire(st).items() if n}
+            if done:
+                log.info("caducidad: %s", done)
+        except psycopg.Error as e:
+            log.warning("caducidad: aplazada (%s)", type(e).__name__)
+        except Exception:   # p. ej. un fichero de backup sin permiso: el hilo sigue y se reintenta
+            log.exception("caducidad: pasada fallida")
+        time.sleep(period)
 
 
 if __name__ == "__main__":
