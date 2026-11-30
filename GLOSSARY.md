@@ -92,11 +92,15 @@ Una fuente que sigue enviando latidos pero ningún evento: el señuelo escucha y
 _Avoid_: silencio, inactividad
 
 **Hueco de visibilidad**:
-Un tramo cerrado de silencio: desde el último latido antes del corte hasta la reanudación.
+Un tramo de silencio: desde la última recepción de latido hasta la reanudación, o abierto si aún no la hay. Lo ocurrido dentro no se conoce.
 _Avoid_: laguna, gap
 
+**Aviso de visibilidad**:
+El registro que deja el colector, como productor propio, cuando vence el plazo de latido de una fuente. Empieza más tarde que el hueco que señala.
+_Avoid_: alerta (es de las reglas), caída
+
 **Reanudación**:
-El primer latido que llega después de un silencio. Cierra el hueco de visibilidad.
+La primera recepción de cualquier registro de la fuente tras un aviso de visibilidad. Cierra el hueco; no explica su causa.
 _Avoid_: recuperación, vuelta
 
 ## Piloto IT
@@ -169,4 +173,34 @@ _Avoid_: telemetría de red, latido de red
 
 **Corte**:
 Dejar a un sensor sin red alguna, conexiones abiertas incluidas, desde fuera del guest.
-_Avoid_: aislamiento (lo es también la matriz), apagado
+_Avoid_: aislamiento (lo es también la matriz), apagado, corte del caso
+
+## Caso
+
+**Caso**:
+La investigación de un sensor dentro de un tenant, leída hasta su corte del caso. Su contenido son los originales; todo lo demás los cita.
+_Avoid_: incidente (es del colector), expediente
+
+**Corte del caso**:
+El instante de recepción hasta el que un caso lee originales. Lo recibido después no entra, y otro corte es otro caso.
+_Avoid_: corte (a secas: es de red), snapshot
+
+**Arista**:
+Una relación entre dos nodos del caso que cita sus fuentes y la regla que la produce. Su semántica es observada (la vio el sensor), derivada (la calcula una regla) o inferida (la propone el analista).
+_Avoid_: enlace, vínculo
+
+**Inferencia del analista**:
+Una arista inferida con justificación y alternativa, sin calibrar. Oculta por defecto; nunca fusiona sesiones.
+_Avoid_: correlación, atribución
+
+**Sin cierre observado**:
+Una sesión técnica con continuación pero sin cierre recibido al corte del caso.
+_Avoid_: abierta, activa
+
+**Sin continuación observada**:
+Una sesión técnica de la que sólo consta su apertura al corte del caso. No significa que nada ocurriera.
+_Avoid_: abandonada, sondeo
+
+**Decisión del analista**:
+Actividad prevista, investigar o visibilidad insuficiente, con justificación y evidencias del propio caso.
+_Avoid_: veredicto, cierre del caso

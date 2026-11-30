@@ -69,4 +69,19 @@ aparente, recibo y recepción tardía.
 python3 it/view.py --dsn "$DSN" --tenant T1 --sensor S1 --events 20
 ```
 
-Aceptación de extremo a extremo y límites medidos: [acceptance/H01](../acceptance/H01/README.md).
+Caso (`case.py`, H03a): el listener registra el inicio de cada conexión y su cierre sólo cuando lo ve;
+el colector vigila cada fuente y, cuando vence el plazo de latido (tres intervalos), deja un **aviso de
+visibilidad** como productor propio y, con la siguiente recepción, una **reanudación**. Un caso se abre
+por sensor y **corte del caso**; su reconstrucción da línea temporal (hora observada, recepción, hora
+corregida con incertidumbre si el reloj lo declara, recibo), sesiones con su estado al corte, huecos y
+aristas con semántica (`observed`, `derived`, `inferred`), regla y evidencias. Las inferencias del
+analista quedan ocultas salvo que se pidan y van «sin calibrar». Gestión: `POST /api/v1/cases`,
+`GET /api/v1/cases/{id}[?inferred=1]`, `POST …/decisions` y `POST …/annotations` (analista:
+`sessions.read`, `graph.read`, `case.write`; escrituras con MFA reciente y auditadas).
+
+```bash
+python3 it/case.py --dsn "$DSN" --tenant T1 --case DEMO-1 [--inferred]
+```
+
+Aceptación de extremo a extremo y límites medidos: [acceptance/H01](../acceptance/H01/README.md);
+caso DEMO-1: [acceptance/H03](../acceptance/H03/README.md).

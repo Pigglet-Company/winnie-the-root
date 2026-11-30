@@ -71,7 +71,11 @@ def sensors(st: Store, tenant: str, now: datetime | None = None) -> list[dict[st
         for s in names:
             beats = c.execute("""SELECT received_at, raw FROM originals WHERE tenant_id=%s AND sensor_id=%s
                                  AND kind='sensor.heartbeat' ORDER BY received_at""", (tenant, s)).fetchall()
-            huecos = [(a[0], b[0]) for a, b in zip(beats, beats[1:]) if (b[0] - a[0]).total_seconds() > limit]
+            seen = [r[0] for r in c.execute("""SELECT received_at FROM originals WHERE tenant_id=%s AND sensor_id=%s
+                                                ORDER BY received_at""", (tenant, s))]
+            # Hueco: de la última recepción de latido a la reanudación, la primera recepción tras el plazo.
+            huecos = [(a[0], next(t for t in seen if (t - a[0]).total_seconds() > limit))
+                      for a, b in zip(beats, beats[1:]) if (b[0] - a[0]).total_seconds() > limit]
             if not beats:
                 col = {"state": "nunca_visto", "since": None, "huecos": []}
             elif (now - beats[-1][0]).total_seconds() > limit:

@@ -19,9 +19,11 @@ import logging
 import re
 import ssl
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+import case
 import profile
 import view
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -41,7 +43,7 @@ ROLES = {
     "operator": {"fleet.read"},
     "responder": {"fleet.read", "fleet.revoke"},
     "admin": {"fleet.read", "fleet.write"},
-    "analyst": {"events.read"},
+    "analyst": {"events.read", "sessions.read", "graph.read", "case.write"},
     "monitor": {"network.report"},   # cuenta de servicio de la pasarela: informa contadores y nada más
 }
 SERVICE_PERMS = {"network.report"}   # las únicas que no piden sesión multifactor: no son de una persona
@@ -141,6 +143,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/events"), "events.list"),
         ("POST", re.compile(r"/api/v1/sensors/([^/]+)/network"), "network.report"),
         ("GET", re.compile(r"/api/v1/manifest"), "manifest.get"),
+        ("POST", re.compile(r"/api/v1/cases"), "case.open"),
+        ("GET", re.compile(r"/api/v1/cases/([^/]+)"), "case.get"),
+        ("POST", re.compile(r"/api/v1/cases/([^/]+)/decisions"), "case.decide"),
+        ("POST", re.compile(r"/api/v1/cases/([^/]+)/annotations"), "case.annotate"),
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.get"),
         ("PUT", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.write"),
         ("POST", re.compile(r"/api/v1/sensors/([^/]+)/profile/revert"), "profile.revert"),
@@ -239,6 +245,43 @@ class Handler(BaseHTTPRequestHandler):
         return 204, None
 
     # -- perfil declarativo (deseado / aplicado / error) ------------------------------------------
+    # -- caso (diseño §10, pantalla «Sesión» y «Grafo») ----------------------------------------------
+    @staticmethod
+    def case_call(fn, *args):
+        try:
+            return fn(*args)
+        except case.CaseError as e:
+            raise Denied(CASE_ERRORS.get(str(e), 422), str(e)) from None
+
+    def case_open(self, s, _):
+        self.need(s, "case.write", write=True)
+        b = self.body()
+        try:
+            cut = datetime.fromisoformat(b["cut"].replace("Z", "+00:00"))
+        except (KeyError, AttributeError, ValueError):
+            raise Denied(422, "invalid_cut") from None
+        return 201, self.case_call(case.open_case, self.store, s["tenant"], b.get("case_id"), b.get("sensor_id"),
+                                   cut, s["actor"])
+
+    def case_get(self, s, case_id):
+        self.need(s, "sessions.read")
+        inferred = "inferred=1" in self.path.partition("?")[2].split("&")
+        if inferred:
+            self.need(s, "graph.read")
+        return 200, self.case_call(case.reconstruct, self.store, s["tenant"], case_id, inferred)
+
+    def case_decide(self, s, case_id):
+        self.need(s, "case.write", write=True)
+        b = self.body()
+        return 201, self.case_call(case.decide, self.store, s["tenant"], case_id, s["actor"], b.get("decision"),
+                                   b.get("justification"), b.get("evidence"))
+
+    def case_annotate(self, s, case_id):
+        self.need(s, "case.write", write=True)
+        b = self.body()
+        return 201, self.case_call(case.annotate, self.store, s["tenant"], case_id, s["actor"], b.get("source"),
+                                   b.get("target"), b.get("justification"), b.get("alternative"), b.get("evidence"))
+
     def manifest_get(self, s, _):
         self.need(s, "fleet.read")
         if self.profile_key is None:
@@ -296,7 +339,9 @@ def _revision_of(etag: str) -> int:
     return int(tag) if tag.isdigit() else -1
 
 
-WRITES = {"sensor.revoke", "enrolment.create", "profile.write", "profile.revert"}
+WRITES = {"sensor.revoke", "enrolment.create", "profile.write", "profile.revert", "case.open", "case.decide",
+          "case.annotate"}
+CASE_ERRORS = {"not_found": 404, "exists": 409}   # el resto: 422
 
 
 class Server(Bounded, ThreadingHTTPServer):

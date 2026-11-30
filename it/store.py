@@ -81,6 +81,15 @@ CREATE TABLE IF NOT EXISTS visibility_alerts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS visibility_alerts_open ON visibility_alerts (tenant_id, sensor_id)
   WHERE resumed_event_id IS NULL;
+CREATE TABLE IF NOT EXISTS cases (
+  tenant_id text NOT NULL, case_id text NOT NULL, sensor_id text NOT NULL, cut timestamptz NOT NULL,
+  opened_by text NOT NULL, opened_at timestamptz NOT NULL, PRIMARY KEY (tenant_id, case_id)
+);
+CREATE TABLE IF NOT EXISTS case_notes (
+  id bigserial PRIMARY KEY, tenant_id text NOT NULL, case_id text NOT NULL, kind text NOT NULL,
+  actor text NOT NULL, at timestamptz NOT NULL, body jsonb NOT NULL,
+  FOREIGN KEY (tenant_id, case_id) REFERENCES cases
+);
 CREATE TABLE IF NOT EXISTS rejections (
   tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
   n bigint NOT NULL, PRIMARY KEY (tenant_id, sensor_id, reason, producer_version)
