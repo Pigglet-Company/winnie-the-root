@@ -54,7 +54,17 @@ CREATE TABLE IF NOT EXISTS sensor_certs (
 );
 CREATE TABLE IF NOT EXISTS admin_actions (
   id bigserial PRIMARY KEY, at timestamptz NOT NULL, tenant_id text NOT NULL, actor text NOT NULL,
-  operation text NOT NULL, target text, mfa jsonb NOT NULL, outcome text NOT NULL, reason text
+  operation text NOT NULL, target text, mfa jsonb NOT NULL, outcome text NOT NULL, reason text,
+  before_ref text, after_ref text
+);
+CREATE TABLE IF NOT EXISTS profile_revisions (
+  tenant_id text NOT NULL, sensor_id text NOT NULL, revision int NOT NULL, plugins jsonb NOT NULL,
+  document text NOT NULL, signature text NOT NULL, author text NOT NULL, created_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, sensor_id, revision)
+);
+CREATE TABLE IF NOT EXISTS profile_status (
+  tenant_id text NOT NULL, sensor_id text NOT NULL, applied_revision int, applied_at timestamptz,
+  error_revision int, error_reason text, reported_at timestamptz NOT NULL, PRIMARY KEY (tenant_id, sensor_id)
 );
 CREATE TABLE IF NOT EXISTS rejections (
   tenant_id text NOT NULL, sensor_id text NOT NULL, reason text NOT NULL, producer_version text NOT NULL,
@@ -232,17 +242,75 @@ class Store:
 
     # -- rastro de administración (admin.action) --------------------------------------------------
     def record_admin_action(self, tenant_id: str, actor: str, operation: str, target: str | None,
-                            mfa: dict[str, Any], outcome: str, reason: str | None = None) -> None:
+                            mfa: dict[str, Any], outcome: str, reason: str | None = None,
+                            before_ref: str | None = None, after_ref: str | None = None) -> None:
         with self.connect() as c:
-            c.execute("""INSERT INTO admin_actions (at, tenant_id, actor, operation, target, mfa, outcome, reason)
-                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-                      (self.now(), tenant_id, actor, operation, target, json.dumps(mfa), outcome, reason))
+            c.execute("""INSERT INTO admin_actions (at, tenant_id, actor, operation, target, mfa, outcome, reason,
+                                                    before_ref, after_ref) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      (self.now(), tenant_id, actor, operation, target, json.dumps(mfa), outcome, reason,
+                       before_ref, after_ref))
 
     def admin_actions(self, tenant_id: str) -> list[dict[str, Any]]:
         with self.connect() as c:
-            rows = c.execute("""SELECT at, actor, operation, target, mfa, outcome, reason FROM admin_actions
-                                WHERE tenant_id=%s ORDER BY id""", (tenant_id,)).fetchall()
-        return [dict(zip(("at", "actor", "operation", "target", "mfa", "outcome", "reason"), r)) for r in rows]
+            rows = c.execute("""SELECT at, actor, operation, target, mfa, outcome, reason, before_ref, after_ref
+                                FROM admin_actions WHERE tenant_id=%s ORDER BY id""", (tenant_id,)).fetchall()
+        return [dict(zip(("at", "actor", "operation", "target", "mfa", "outcome", "reason", "before_ref",
+                          "after_ref"), r)) for r in rows]
+
+    # -- perfil declarativo -------------------------------------------------------------------
+    def profile_state(self, tenant_id: str, sensor_id: str) -> dict[str, Any]:
+        with self.connect() as c:
+            d = c.execute("""SELECT revision, plugins, document, signature, author, created_at FROM profile_revisions
+                             WHERE tenant_id=%s AND sensor_id=%s ORDER BY revision DESC LIMIT 1""",
+                          (tenant_id, sensor_id)).fetchone()
+            st = c.execute("""SELECT applied_revision, applied_at, error_revision, error_reason, reported_at
+                              FROM profile_status WHERE tenant_id=%s AND sensor_id=%s""",
+                           (tenant_id, sensor_id)).fetchone()
+        desired = dict(zip(("revision", "plugins", "document", "signature", "author", "created_at"), d)) if d else None
+        applied = {"revision": st[0], "applied_at": st[1]} if st and st[0] is not None else None
+        error = ({"revision": st[2], "reason": st[3]} if st and st[2] is not None
+                 and (applied is None or st[2] > applied["revision"]) else None)
+        return {"desired": desired, "applied": applied, "error": error, "reported_at": st[4] if st else None}
+
+    def profile_revision(self, tenant_id: str, sensor_id: str, revision: int) -> dict[str, Any] | None:
+        with self.connect() as c:
+            row = c.execute("""SELECT plugins FROM profile_revisions WHERE tenant_id=%s AND sensor_id=%s
+                               AND revision=%s""", (tenant_id, sensor_id, revision)).fetchone()
+        return row[0] if row else None
+
+    def profile_publish(self, tenant_id: str, sensor_id: str, expected: int, plugins: dict[str, Any],
+                        author: str, sign: Any) -> int | None:
+        """Publica la revisión expected+1 si la última sigue siendo expected; si no, None (If-Match falla).
+        `sign(revision)` devuelve el documento firmado de esa revisión."""
+        with self.connect() as c:
+            c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"profile/{tenant_id}/{sensor_id}",))
+            current = c.execute("""SELECT coalesce(max(revision), 0) FROM profile_revisions
+                                   WHERE tenant_id=%s AND sensor_id=%s""", (tenant_id, sensor_id)).fetchone()[0]
+            if current != expected:
+                return None
+            signed = sign(current + 1)
+            c.execute("INSERT INTO profile_revisions VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                      (tenant_id, sensor_id, current + 1, json.dumps(plugins), signed["document"],
+                       signed["signature"], author, self.now()))
+        return current + 1
+
+    def profile_report(self, tenant_id: str, sensor_id: str, revision: int, state: str, reason: str | None) -> bool:
+        """El sensor informa de una revisión publicada: aplicada o con error. Revisiones inexistentes no cuentan."""
+        with self.connect() as c:
+            if c.execute("""SELECT 1 FROM profile_revisions WHERE tenant_id=%s AND sensor_id=%s AND revision=%s""",
+                         (tenant_id, sensor_id, revision)).fetchone() is None:
+                return False
+            if state == "applied":
+                c.execute("""INSERT INTO profile_status VALUES (%s,%s,%s,%s,NULL,NULL,%s)
+                             ON CONFLICT (tenant_id, sensor_id) DO UPDATE SET applied_revision=EXCLUDED.applied_revision,
+                             applied_at=EXCLUDED.applied_at, reported_at=EXCLUDED.reported_at""",
+                          (tenant_id, sensor_id, revision, self.now(), self.now()))
+            else:
+                c.execute("""INSERT INTO profile_status VALUES (%s,%s,NULL,NULL,%s,%s,%s)
+                             ON CONFLICT (tenant_id, sensor_id) DO UPDATE SET error_revision=EXCLUDED.error_revision,
+                             error_reason=EXCLUDED.error_reason, reported_at=EXCLUDED.reported_at""",
+                          (tenant_id, sensor_id, revision, reason, self.now()))
+        return True
 
     # -- lectura -----------------------------------------------------------------------------
     def event(self, tenant_id: str, event_id: str) -> dict[str, Any] | None:

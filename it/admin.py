@@ -21,7 +21,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+import profile
 import view
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from oidc import AuthError, Verifier
 from store import Store
 
@@ -42,9 +44,9 @@ ROLES = {
 
 
 class Denied(Exception):
-    def __init__(self, status: int, error: str):
+    def __init__(self, status: int, error: str, headers: dict[str, str] | None = None):
         super().__init__(error)
-        self.status, self.error = status, error
+        self.status, self.error, self.headers = status, error, headers or {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,13 +55,17 @@ class Handler(BaseHTTPRequestHandler):
     store: Store
     verifier: Verifier
     pin: str
+    profile_key: Ed25519PrivateKey | None
+    manifest: dict[str, Any]
 
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
 
-    def reply(self, status: int, obj: Any) -> None:
+    def reply(self, status: int, obj: Any, headers: dict[str, str] | None = None) -> None:
         body = json.dumps(obj, default=str).encode()
         self.send_response(status)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -121,6 +127,10 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", re.compile(r"/api/v1/enrolments"), "enrolment.create"),
         ("GET", re.compile(r"/api/v1/alerts"), "alerts.list"),
         ("GET", re.compile(r"/api/v1/sensors/([^/]+)/events"), "events.list"),
+        ("GET", re.compile(r"/api/v1/manifest"), "manifest.get"),
+        ("GET", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.get"),
+        ("PUT", re.compile(r"/api/v1/sensors/([^/]+)/profile"), "profile.write"),
+        ("POST", re.compile(r"/api/v1/sensors/([^/]+)/profile/revert"), "profile.revert"),
     ]
 
     def dispatch(self, method: str) -> None:
@@ -133,22 +143,26 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not_found"})
             return
         target = match.group(1) if match.groups() else None
-        s = None
+        s, headers, self.refs = None, {}, (None, None)
         try:
             s = self.session()
-            status, obj = getattr(self, op.replace(".", "_"))(s, target)
+            status, obj, *rest = getattr(self, op.replace(".", "_"))(s, target)
+            headers = rest[0] if rest else {}
         except Denied as d:
-            status, obj = d.status, {"error": d.error}
+            status, obj, headers = d.status, {"error": d.error}, d.headers
         if s is not None and op in WRITES:
             self.store.record_admin_action(s["tenant"], s["actor"], op, target, s["mfa"],
-                                           "allowed" if status < 400 else "denied", obj.get("error"))
-        self.reply(status, obj)
+                                           "allowed" if status < 400 else "denied", obj.get("error"), *self.refs)
+        self.reply(status, obj, headers)
 
     def do_GET(self) -> None:
         self.dispatch("GET")
 
     def do_POST(self) -> None:
         self.dispatch("POST")
+
+    def do_PUT(self) -> None:
+        self.dispatch("PUT")
 
     def fleet_list(self, s, _):
         self.need(s, "fleet.read")
@@ -183,7 +197,62 @@ class Handler(BaseHTTPRequestHandler):
         return 200, {"events": view.events(self.store, s["tenant"], sensor_id)}
 
 
-WRITES = {"sensor.revoke", "enrolment.create"}
+    # -- perfil declarativo (deseado / aplicado / error) ------------------------------------------
+    def manifest_get(self, s, _):
+        self.need(s, "fleet.read")
+        return 200, self.manifest
+
+    def profile_get(self, s, sensor_id):
+        self.need(s, "fleet.read")
+        self.sensor(s, sensor_id)
+        state = self.store.profile_state(s["tenant"], sensor_id)
+        return 200, state, {"ETag": _etag(state)}
+
+    def profile_write(self, s, sensor_id):
+        self.need(s, "fleet.write", write=True)
+        self.sensor(s, sensor_id)
+        return self._publish(s, sensor_id, self.body().get("plugins"))
+
+    def profile_revert(self, s, sensor_id):
+        self.need(s, "fleet.write", write=True)
+        self.sensor(s, sensor_id)
+        rev = self.body().get("revision")
+        plugins = self.store.profile_revision(s["tenant"], sensor_id, rev) if isinstance(rev, int) else None
+        if plugins is None:
+            raise Denied(422, "unknown_revision")
+        return self._publish(s, sensor_id, plugins)
+
+    def _publish(self, s, sensor_id, plugins):
+        if self.profile_key is None:
+            raise Denied(503, "profile_signing_disabled")
+        match = self.headers.get("If-Match")
+        if match is None:
+            raise Denied(428, "if_match_required")
+        expected = _revision_of(match)
+        try:
+            profile.validate(self.manifest, plugins)
+        except profile.ProfileError as e:
+            raise Denied(422, str(e)) from None
+        rev = self.store.profile_publish(
+            s["tenant"], sensor_id, expected, plugins, s["actor"],
+            lambda r: profile.issue(self.profile_key, self.manifest, s["tenant"], sensor_id, r, plugins))
+        if rev is None:
+            state = self.store.profile_state(s["tenant"], sensor_id)
+            raise Denied(412, "stale_revision", {"ETag": _etag(state)})
+        self.refs = (f"profile:{expected}", f"profile:{rev}")
+        return 200, {"revision": rev, "plugins": plugins}, {"ETag": f'"{rev}"'}
+
+
+def _etag(state: dict[str, Any]) -> str:
+    return f'"{state["desired"]["revision"] if state["desired"] else 0}"'
+
+
+def _revision_of(etag: str) -> int:
+    tag = etag.strip().removeprefix("W/").strip('"')
+    return int(tag) if tag.isdigit() else -1
+
+
+WRITES = {"sensor.revoke", "enrolment.create", "profile.write", "profile.revert"}
 
 
 class Server(ThreadingHTTPServer):
@@ -209,9 +278,11 @@ class Server(ThreadingHTTPServer):
         log.warning("gestión: error en una conexión")
 
 
-def serve(host: str, port: int, store: Store, verifier: Verifier, pin: str,
-          tls: ssl.SSLContext | None = None) -> Server:
-    handler = type("BoundAdminHandler", (Handler,), {"store": store, "verifier": verifier, "pin": pin})
+def serve(host: str, port: int, store: Store, verifier: Verifier, pin: str, tls: ssl.SSLContext | None = None,
+          profile_key: Ed25519PrivateKey | None = None, manifest: dict[str, Any] | None = None) -> Server:
+    handler = type("BoundAdminHandler", (Handler,), {"store": store, "verifier": verifier, "pin": pin,
+                                                     "profile_key": profile_key,
+                                                     "manifest": manifest or profile.load_manifest()})
     return Server((host, port), handler, tls)
 
 
@@ -224,6 +295,7 @@ def main() -> None:
     ap.add_argument("--pin", required=True, help="huella del colector que se entrega con cada alta")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=9444)
+    ap.add_argument("--profile-key", help="clave privada Ed25519 (PEM) con la que se firman los perfiles")
     ap.add_argument("--tls-cert")
     ap.add_argument("--tls-key")
     a = ap.parse_args()
@@ -239,8 +311,15 @@ def main() -> None:
     st.migrate()
     with open(a.jwks) as f:
         verifier = Verifier(json.load(f), issuer=a.issuer, audience=a.audience)
+    pkey = None
+    if a.profile_key:
+        from cryptography.hazmat.primitives import serialization
+        with open(a.profile_key, "rb") as f:
+            pkey = serialization.load_pem_private_key(f.read(), None)
+        if not isinstance(pkey, Ed25519PrivateKey):
+            ap.error("la clave de perfiles debe ser Ed25519")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    serve(a.host, a.port, st, verifier, a.pin, tls).serve_forever()
+    serve(a.host, a.port, st, verifier, a.pin, tls, profile_key=pkey).serve_forever()
 
 
 if __name__ == "__main__":
