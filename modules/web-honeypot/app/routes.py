@@ -257,21 +257,22 @@ def _upload_usage(directory: str) -> tuple[int, int]:
     return count, total
 
 
-def _store(settings: Settings, data: bytes) -> bool:
-    """Guarda el fichero con nombre aleatorio y permisos 0640 (sin ejecución). Devuelve si se guardó."""
+def _store(settings: Settings, data: bytes) -> str | None:
+    """Guarda el fichero con nombre aleatorio y permisos 0640 (sin ejecución).
+    Devuelve None si se guardó o el motivo si no: "quota" (política) o "store_error" (fallo)."""
     try:
         os.makedirs(settings.upload_dir, exist_ok=True)
         count, total = _upload_usage(settings.upload_dir)
         if count >= settings.upload_max_files or total + len(data) > settings.upload_max_total_bytes:
-            return False  # volumen "lleno": se finge éxito pero no se guarda (ya queda sha256 en el log)
+            return "quota"  # volumen "lleno": se finge éxito pero no se guarda (ya queda sha256 en el log)
         path = os.path.join(settings.upload_dir, secrets.token_hex(16))
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        return True
+        return None
     except OSError as exc:
         print(f"[upload] no se pudo guardar el fichero: {exc}", file=sys.stderr)
-        return False
+        return "store_error"
 
 
 @route("/upload", "/upload.php", methods=GET_HEAD_POST)
@@ -297,13 +298,15 @@ async def upload(request: Request) -> Response:
         extras = _extras(request)
         extras["event_type"] = "file_upload"
         if len(data) > settings.max_upload_bytes:
-            extras["file"] = {"name": name, "sha256": None, "size": None, "url": None}
+            extras["file"] = {"name": name, "sha256": None, "size": None, "url": None,
+                              "disposition": "rejected", "reason": "size"}
             return html(
                 pages.apache_error(413, request.url.path, "POST", request.headers.get("host", ""), settings.server_header),
                 413,
             )
-        extras["file"] = {"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "url": None}
-        _store(settings, data)  # nombre aleatorio; nunca se sirve
+        not_kept = _store(settings, data)  # nombre aleatorio; nunca se sirve
+        extras["file"] = {"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "url": None,
+                          "disposition": "observed" if not_kept else "preserved", "reason": not_kept}
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(name.replace("\\", "/")))[:64] or "file"
         fake_url = f"/uploads/{secrets.token_hex(6)}/{safe}"  # URL FALSA: no existe ruta que la sirva
         return html(pages.upload_page("Fichero subido correctamente:", url=fake_url))

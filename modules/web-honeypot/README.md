@@ -61,12 +61,14 @@ más `auth{}` o `file{name,sha256,size,url}` según el caso. Ver `samples/web.sa
 * `session_id`: solo existe tras entrar con la credencial débil (cookie `PHPSESSID` válida del panel falso).
 * Las peticiones bloqueadas (429, 413, 408…) también se registran.
 * Un fallo de logging nunca tumba la app (aviso por stderr; si no se puede abrir el fichero, los eventos van a stderr).
+* Lo que no llega a `web.jsonl` (cola llena, error de disco) queda declarado por `event_type` en `web.loss.jsonl`, fuera del glob que lee el pipeline. Una parada no limpia (kill, OOM) se declara al arrancar con `magnitude: "unknown"`. `modules/pipeline/tools/accounting.py check --producer-losses <ruta>/web.loss.jsonl` lo suma a la contabilidad por fuente.
+* Cada subida lleva `file.disposition`: `preserved` (guardada), `observed` (vista con hash, no guardada), `rejected` (tamaño) o `expired` (el body no llegó entero). `file.reason` distingue la política (`quota`, `size`, `body_limit`) del fallo (`store_error`) y del corte (`read_deadline`, `disconnect`).
 * Limitación: peticiones HTTP malformadas que Uvicorn rechaza antes de llegar a la app no generan evento.
 
 ## Variables `.env`
 
 Ver `.env.example`. Principales: `WEB_HOST_PORT`, `SERVER_HEADER`, `POWERED_BY`, `WEAK_USER`/`WEAK_PASS` (vacío = desactivada),
-`TRUST_PROXY`, `LOG_*`, `UPLOAD_*` (tope por fichero, nº y espacio total), `MAX_BODY_BYTES`, `BODY_READ_TIMEOUT_S`,
+`TRUST_PROXY`, `LOG_*`, `UPLOAD_*` (tope por fichero, nº y espacio total), `MAX_BODY_BYTES`, `BODY_READ_TIMEOUT_S` (por trozo), `BODY_READ_DEADLINE_S` (body entero, 30 s),
 `REQUEST_TIMEOUT_S`, `RATE_LIMIT_PER_MIN`/`RATE_LIMIT_BURST` (token bucket por IP; 0 = sin límite), `SLEEP_CAP_S`, `COMMENT_REFLECT_RAW`, `COMMENT_CSP`.
 
 ## Seguridad del contenedor

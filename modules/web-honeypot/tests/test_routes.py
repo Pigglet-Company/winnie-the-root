@@ -185,7 +185,8 @@ def test_upload_is_stored_isolated_and_logged(hp: Honeypot) -> None:
     ev = hp.last()
     assert validate_event(ev) == []
     assert ev["event_type"] == "file_upload"
-    assert ev["file"] == {"name": "shell.php", "sha256": hashlib.sha256(content).hexdigest(), "size": len(content), "url": None}
+    assert ev["file"] == {"name": "shell.php", "sha256": hashlib.sha256(content).hexdigest(), "size": len(content), "url": None,
+                          "disposition": "preserved", "reason": None}
     (stored,) = hp.uploads()
     assert stored.read_bytes() == content
     assert stored.name != "shell.php" and "." not in stored.name              # nombre aleatorio
@@ -205,7 +206,7 @@ def test_upload_limits(make_hp) -> None:  # type: ignore[no-untyped-def]
     hp = make_hp(max_upload_bytes=1024)
     r = hp.client.post("/upload", files={"file": ("big.bin", b"A" * 5000, "application/octet-stream")})
     assert r.status_code == 413 and hp.uploads() == []
-    assert hp.last()["http"]["status"] == 413
+    assert hp.last()["http"]["status"] == 413 and hp.last()["file"]["disposition"] == "rejected"
     hp = make_hp(upload_max_files=1)
     for i in range(3):
         assert hp.client.post("/upload", files={"file": (f"f{i}", b"data", "text/plain")}).status_code == 200
@@ -306,3 +307,25 @@ def test_malformed_bodies_do_not_break_routes(hp: Honeypot) -> None:
     r = hp.client.post("/upload", content=b"--garbage", headers={"Content-Type": "multipart/form-data; boundary=xyz"})
     assert r.status_code in (200, 400)
     assert all(validate_event(e) == [] for e in hp.events())
+
+
+def test_upload_records_whether_it_was_preserved_or_only_observed(make_hp) -> None:  # type: ignore[no-untyped-def]
+    hp = make_hp(upload_max_files=1)
+    for i in range(2):
+        assert hp.client.post("/upload", files={"file": (f"f{i}", b"data", "text/plain")}).status_code == 200
+    first, second = [e for e in hp.events() if e["event_type"] == "file_upload"]
+    assert first["file"]["disposition"] == "preserved"
+    assert second["file"]["disposition"] == "observed"        # cuota llena: hash registrado, no guardado
+    assert second["file"]["sha256"] == hashlib.sha256(b"data").hexdigest()
+    assert all(validate_event(e) == [] for e in (first, second))
+
+
+def test_upload_not_kept_by_policy_or_by_failure_gets_different_reasons(make_hp, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    quota = make_hp(upload_max_files=0)
+    quota.client.post("/upload", files={"file": ("a.txt", b"data", "text/plain")})
+    assert (quota.last()["file"]["disposition"], quota.last()["file"]["reason"]) == ("observed", "quota")
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")                                   # upload_dir es un fichero: error de disco
+    broken = make_hp(upload_dir=str(blocker / "uploads"))
+    broken.client.post("/upload", files={"file": ("b.txt", b"data", "text/plain")})
+    assert (broken.last()["file"]["disposition"], broken.last()["file"]["reason"]) == ("observed", "store_error")

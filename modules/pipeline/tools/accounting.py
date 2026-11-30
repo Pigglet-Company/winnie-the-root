@@ -8,13 +8,18 @@ Cada línea que Vector lee de una fuente acaba en uno de estos destinos:
     invalid   no se puede interpretar: norm_<fuente>.dropped o invalid_by_source.<fuente> (DLQ)
     pending   leída pero aún en vuelo o en cola (buffer)
 
+Antes de Vector, el productor puede perder eventos (cola llena, error de disco). El señuelo web los
+declara en su registro de pérdidas (<fuente>.loss.jsonl, --producer-losses): cuentan como diferencia y
+una parada no limpia deja esa pérdida de magnitud desconocida.
+
 Si el sink rechaza o pierde eventos, Vector solo lo cuenta en global: la pérdida de cada fuente
 se declara "desconocida" salvo que se aporten los indexados por fuente (--indexed / --indexed-from).
 
 Uso:
     accounting.py table --metrics <fichero|URL>
     accounting.py check --manifest sample-logs/manifest.json --metrics <fichero|URL> \\
-                        (--indexed-from events.jsonl | --indexed '{"cowrie": 1, ...}')
+                        (--indexed-from events.jsonl | --indexed '{"cowrie": 1, ...}') \\
+                        [--producer-losses /logs/web/web.loss.jsonl ...]
 
 --metrics acepta la salida de prometheus_exporter (texto) o de metric_to_log (JSON por línea).
 Solo biblioteca estándar.
@@ -113,7 +118,35 @@ def indexed_from_events(path: Path) -> dict[str, int]:
     return counts
 
 
-def check(manifest: dict[str, Any], t: dict[str, Any], indexed: dict[str, int] | None) -> list[str]:
+def producer_losses(path: Path) -> dict[str, dict[str, Any]]:
+    """Pérdidas declaradas por el productor. Cada alerta exacta es acumulada dentro de una vida del
+    proceso (entre dos «start»): se toma la última de cada motivo y se suman las vidas."""
+    out: dict[str, dict[str, Any]] = {}
+    life: dict[str, dict[str, int]] = {}
+
+    def close_life() -> None:
+        for src, by_reason in life.items():
+            out.setdefault(src, {"lost": 0, "unknown": False})["lost"] += sum(by_reason.values())
+        life.clear()
+
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        src = str(r.get("source", "")).split(".", 1)[0]
+        if r.get("lifecycle") == "start":
+            close_life()
+            out.setdefault(src, {"lost": 0, "unknown": False})
+        elif r.get("magnitude") == "unknown":
+            out.setdefault(src, {"lost": 0, "unknown": False})["unknown"] = True
+        elif r.get("magnitude") == "exact":
+            life.setdefault(src, {})[r["reason"]] = int(r["lost"])
+    close_life()
+    return out
+
+
+def check(manifest: dict[str, Any], t: dict[str, Any], indexed: dict[str, int] | None,
+          losses: dict[str, dict[str, Any]] | None = None) -> list[str]:
     """Diferencias exactas entre el manifiesto y lo observado. Lista vacía = cuadra."""
     problems = []
     sources = manifest.get("sources")
@@ -130,6 +163,11 @@ def check(manifest: dict[str, Any], t: dict[str, Any], indexed: dict[str, int] |
                 problems.append(f"{s}: {tk}={got[tk]} esperado {exp[mk]}")
         if indexed is not None and indexed.get(s, 0) != exp["indexed"]:
             problems.append(f"{s}: indexed={indexed.get(s, 0)} esperado {exp['indexed']}")
+    for s, loss in sorted((losses or {}).items()):
+        if loss["unknown"]:
+            problems.append(f"{s}: pérdida en el productor de magnitud DESCONOCIDA (parada no limpia)")
+        if loss["lost"]:
+            problems.append(f"{s}: el productor declaró {loss['lost']} eventos perdidos")
     if t["invalid_unknown_source"]:
         problems.append(f"inválidos sin fuente reconocida: {t['invalid_unknown_source']}")
     if t["sink"]["rejected"] or t["sink"]["errors"]:
@@ -163,16 +201,21 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--manifest", type=Path, required=name == "check")
         p.add_argument("--indexed-from", type=Path)
         p.add_argument("--indexed", type=json.loads)
+        p.add_argument("--producer-losses", type=Path, action="append", default=[],
+                       help="registro de pérdidas de un productor (<fuente>.loss.jsonl)")
         p.add_argument("--json", action="store_true", help="salida en JSON")
     a = ap.parse_args(argv)
     t = table(load_metrics(a.metrics), a.sink)
     indexed = indexed_from_events(a.indexed_from) if a.indexed_from else a.indexed
     manifest = json.loads(a.manifest.read_text()) if a.manifest else None
-    problems = check(manifest, t, indexed) if a.cmd == "check" else []
+    losses = {k: v for led in a.producer_losses if led.exists() for k, v in producer_losses(led).items()}
+    problems = check(manifest, t, indexed, losses) if a.cmd == "check" else []
     if a.json:
-        print(json.dumps({**t, "indexed": indexed, "problems": problems}, indent=2))
+        print(json.dumps({**t, "indexed": indexed, "producer_losses": losses, "problems": problems}, indent=2))
     else:
         print(render(t, manifest, indexed))
+        for s, loss in sorted(losses.items()):
+            print(f"productor {s}: perdidos={loss['lost']}" + (" + magnitud DESCONOCIDA" if loss["unknown"] else ""))
         for p in problems:
             print(f"DIFERENCIA: {p}")
     if a.cmd == "check":

@@ -14,6 +14,9 @@ from urllib.parse import unquote_plus
 HONEYPOT = "web"
 SERVICE = "http"
 EVENT_TYPES = ("request", "auth_attempt", "file_upload")  # los que emite este módulo
+# preserved: guardada en disco · observed: vista y con hash, pero no guardada (cuota o error de disco)
+# rejected: rechazada por tamaño · expired: el body no llegó entero (plazo de lectura o desconexión)
+UPLOAD_DISPOSITIONS = ("preserved", "observed", "rejected", "expired")
 
 MAX_HEADERS = 64
 MAX_HEADER_VALUE = 1024
@@ -119,6 +122,11 @@ def build_event(
             "sha256": file.get("sha256"),
             "size": file.get("size"),
             "url": file.get("url"),
+            # Qué pasó con la subida: preserved | observed | rejected | expired (ver UPLOAD_DISPOSITIONS)
+            "disposition": file.get("disposition"),
+            # Por qué no se guardó: quota (política) | store_error (fallo) | size | body_limit |
+            # read_deadline | disconnect. null si se guardó.
+            "reason": file.get("reason"),
         }
     return event
 

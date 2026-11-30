@@ -59,8 +59,12 @@ def validate_event(ev: dict[str, Any]) -> list[str]:
             errs.append("auth inválido")
     if ev.get("event_type") == "file_upload":
         f = ev.get("file")
-        if not isinstance(f, dict) or not f.get("name"):
+        # Sin nombre solo si la subida se cortó antes de leer el body (rechazada o expirada).
+        cut = isinstance(f, dict) and f.get("disposition") in ("rejected", "expired")
+        if not isinstance(f, dict) or not (f.get("name") or cut):
             errs.append("file inválido")
+        elif f.get("disposition") not in ("preserved", "observed", "rejected", "expired"):
+            errs.append("file.disposition inválido")
     errs += [f"campo no permitido: {k}" for k in ev if k not in ALLOWED_TOP]
     errs += [f"campo reservado a C: {k}" for k in ev if k in FORBIDDEN_TOP]
     return errs

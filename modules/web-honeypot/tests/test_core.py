@@ -3,10 +3,14 @@ middleware (con una app ASGI de juguete)."""
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from app import events
 from app.config import Settings
@@ -249,3 +253,114 @@ def test_middleware_ignores_forged_session_cookie() -> None:
     sid = mw.sessions.create()
     asyncio.run(_call(mw, headers=[(b"cookie", f"PHPSESSID={sid}".encode())]))
     assert cap.events[1]["session_id"] == sid
+
+
+def test_body_trickle_is_cut_at_absolute_read_deadline() -> None:
+    """Slowloris: cada trozo llega antes del timeout por trozo, pero el body entero no acaba nunca."""
+    mw, cap = _mw(body_read_timeout_s=0.3, body_read_deadline_s=0.5)
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.sleep(0.1)
+        return {"type": "http.request", "body": b"a", "more_body": True}
+
+    async def send(msg: dict[str, Any]) -> None:
+        sent.append(msg)
+
+    scope = {"type": "http", "method": "POST", "path": "/login", "query_string": b"",
+             "headers": [(b"host", b"intranet.test")], "client": ("203.0.113.5", 1), "server": None}
+
+    async def run() -> float:
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        await asyncio.wait_for(mw(scope, receive, send), timeout=3)
+        return loop.time() - t0
+
+    elapsed = asyncio.run(run())
+    assert sent[0]["status"] == 408 and elapsed < 1.0
+    (ev,) = cap.events
+    assert ev["http"]["status"] == 408
+
+
+def _loss_alerts(tmp_path: Path) -> list[dict[str, Any]]:
+    ledger = tmp_path / "web.loss.jsonl"   # fuera del glob web.jsonl* que lee el pipeline
+    lines = [json.loads(x) for x in ledger.read_text().splitlines()] if ledger.exists() else []
+    return [x for x in lines if "alert" in x]
+
+
+def test_saturated_logger_accounts_every_lost_event(tmp_path: Path) -> None:
+    """Bajo presión, escritas + perdidas declaradas = registradas, exactamente y por event_type."""
+    log = EventLogger(str(tmp_path / "web.jsonl"), use_queue=True, queue_size=1)
+    sent = {"request": 0, "auth_attempt": 0}
+    for i in range(20000):
+        kind = "auth_attempt" if i % 4 == 0 else "request"
+        sent[kind] += 1
+        log.log({**_event(), "event_type": kind})
+    log.close()
+
+    written = collections.Counter(
+        json.loads(x)["event_type"] for x in (tmp_path / "web.jsonl").read_text().splitlines())
+    alerts = [a for a in _loss_alerts(tmp_path) if a["alert"] == "saturation"]
+    assert alerts, "con una cola de 1 y 20000 eventos tiene que haber saturación"
+    final = alerts[-1]                     # acumulado: la última alerta lo resume todo
+    assert final["magnitude"] == "exact" and final["reason"] == "queue_full"
+    for kind, n in sent.items():
+        assert written[kind] + final["lost_by_event_type"].get(kind, 0) == n
+    assert final["lost"] == sum(final["lost_by_event_type"].values()) > 0
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="necesita /dev/full (Linux)")
+def test_disk_write_error_is_declared_as_loss(tmp_path: Path) -> None:
+    """Error de disco: cada evento que no llega al fichero queda declarado, no solo avisado por stderr."""
+    log = EventLogger("/dev/full", use_queue=True, loss_path=str(tmp_path / "web.loss.jsonl"))
+    for kind in ("request", "request", "file_upload"):
+        log.log({**_event(), "event_type": kind})
+    log.close()
+    alert = [a for a in _loss_alerts(tmp_path) if a["reason"] == "write_error"][-1]  # acumulada
+    assert alert["magnitude"] == "exact" and alert["lost"] == 3
+    assert alert["lost_by_event_type"] == {"file_upload": 1, "request": 2}
+
+
+def test_restart_after_unclean_stop_declares_unknown_loss(tmp_path: Path) -> None:
+    """Si el proceso anterior murió sin cerrar, lo que tenía en cola se perdió en cantidad desconocida."""
+    path = str(tmp_path / "web.jsonl")
+    clean = EventLogger(path)
+    clean.log(_event())
+    clean.close()
+    EventLogger(path).close()                         # tras un cierre limpio: nada que declarar
+    assert _loss_alerts(tmp_path) == []
+
+    crashed = EventLogger(path)                       # muere sin close() (kill, OOM...)
+    crashed.log(_event())
+    restarted = EventLogger(path)
+    (alert,) = _loss_alerts(tmp_path)
+    assert alert["alert"] == "unclean_stop" and alert["magnitude"] == "unknown"
+    assert alert["lost"] is None and alert["source"] == "web.jsonl"
+    restarted.close()
+    crashed.close()
+
+
+def test_upload_cut_while_reading_body_is_recorded_as_rejected_or_expired() -> None:
+    mw, cap = _mw(body_read_timeout_s=0.3, body_read_deadline_s=0.3)
+    too_big = [(b"content-length", str(mw.settings.upload_body_limit + 1).encode())]
+    assert asyncio.run(_call(mw, "/upload", "POST", headers=too_big))[0] == 413
+
+    async def trickle() -> dict[str, Any]:
+        await asyncio.sleep(0.1)
+        return {"type": "http.request", "body": b"-", "more_body": True}
+
+    async def ignore(msg: dict[str, Any]) -> None:
+        pass
+
+    scope = {"type": "http", "method": "POST", "path": "/upload.php", "query_string": b"",
+             "headers": [(b"host", b"intranet.test")], "client": ("203.0.113.5", 1),
+             "server": ("172.30.0.2", 8080)}
+    asyncio.run(mw(scope, trickle, ignore))
+
+    rejected, expired = cap.events
+    assert rejected["event_type"] == expired["event_type"] == "file_upload"
+    assert rejected["file"]["disposition"] == "rejected" and rejected["http"]["status"] == 413
+    assert expired["file"]["disposition"] == "expired" and expired["http"]["status"] == 408
+    assert (rejected["file"]["reason"], expired["file"]["reason"]) == ("body_limit", "read_deadline")
+    assert expired["file"]["name"] is None and expired["file"]["sha256"] is None   # nunca se vio entero
+    assert validate_event(rejected) == [] and validate_event(expired) == []
