@@ -182,7 +182,7 @@ El contrato completo está en [design.md](design.md). Resumen:
 | **Contención** | W04 ✔ | Cada servicio escribe solo en su sitio, con cuotas; un señuelo comprometido no contamina a los demás |
 | **Contabilidad** | W05 (cortes 1–3 en PR) | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
 | **Entrega académica (TFM)** | W06 | Una segunda persona produce una interacción ficticia, la sigue hasta el panel y explica la clasificación y cualquier hueco |
-| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03 (cortes a–c en PR), H04–H05 | Sensores con identidad propia, consola para el SOC, expedientes verificables offline, instalación y actualización firmadas, piloto con un cliente |
+| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03 (cortes a–c en PR), H04–H05 | Sensores con identidad propia, consola para el SOC, exportaciones verificables offline, instalación y actualización firmadas, piloto con un cliente |
 | **Producto comercial** | Cierre H05 | Versión on-prem soportada que un cliente puede instalar, operar, actualizar y retirar |
 | **Opcionales** | H06, H07 | Analítica con ML y modalidades gestionada/híbrida/OT, cada una con su propia puerta de aprobación |
 

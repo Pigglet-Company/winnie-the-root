@@ -1,7 +1,7 @@
 """Verificador offline de evidence/1 (H03c; diseño §10 «Prueba de un tercero» y «Ensayo offline sobre DEMO-1»).
 
 La raíz de confianza (claves del custodio y de recibos) llega por otro canal, nunca del ZIP. Salida:
-0 verificable sin reservas, 2 verificable con salvedades, 1 fallo de integridad, confianza o estructura.
+0 verificable sin reservas, 2 íntegro con salvedades, 1 fallo de integridad, confianza o estructura.
 """
 import base64
 import hashlib
@@ -126,9 +126,43 @@ class VerifyTest(unittest.TestCase):
         r = self.check(rezip(reseal(self.files, foreign, swap)))
         self.assertEqual((r["exit"], r["axes"]["trust"], r["axes"]["integrity"]), (1, "fail", "ok"))
 
-    def test_a_receipt_not_signed_by_the_collector_root_fails(self):
+    def test_a_receipt_not_signed_by_the_collector_root_fails_trust(self):
         r = self.check(self.archive, receipt_key=store.new_signing_key().public_key())
-        self.assertEqual((r["exit"], r["axes"]["traceability"]), (1, "fail"))
+        self.assertEqual((r["exit"], r["axes"]["trust"], r["axes"]["traceability"]), (1, "fail", "ok"))
+
+    def test_resealed_packages_that_do_not_follow_from_their_originals_fail(self):
+        e2 = self.E["E2"]
+
+        def dup_receipt(m, files):
+            files["receipts.ndjson"] += files["receipts.ndjson"].splitlines(keepends=True)[0]
+
+        def extra_caveat(m, files):
+            m["caveats"].append({"axis": "temporal", "detail": "x", "evidence": [e2]})
+
+        def declared_but_present(m, files):
+            m["mode"], m["missing"] = "partial", [{"event_id": e2, "reason": "caducado"}]
+
+        def clock_lies(m, files):
+            rows = ndjson(files["clocks.ndjson"])
+            rows[0]["clock"] = {"offset_ms": 0}
+            files["clocks.ndjson"] = "".join(json.dumps(r) + "\n" for r in rows).encode()
+
+        def other_projection(m, files):
+            s = json.loads(files["schemas.json"])
+            s["projection"] = "case-events/9"
+            files["schemas.json"] = json.dumps(s).encode()
+        for change, axis in ((dup_receipt, "traceability"), (extra_caveat, "temporal"),
+                             (declared_but_present, "traceability"), (clock_lies, "traceability"),
+                             (other_projection, "traceability")):
+            with self.subTest(change.__name__):
+                r = self.check(rezip(reseal(self.files, self.custodian, change)))
+                self.assertEqual((r["exit"], r["axes"][axis]), (1, "fail"), r["findings"])
+
+    def test_signed_but_malformed_content_is_a_structure_failure_with_a_report(self):
+        def garble(m, files):
+            m["watermark"] = ["no", "es", "un", "objeto"]
+        r = self.check(rezip(reseal(self.files, self.custodian, garble)))
+        self.assertEqual((r["exit"], r["axes"]["structure"], r["axes"]["trust"]), (1, "fail", "ok"))
 
     def test_a_projection_that_does_not_follow_from_the_originals_fails(self):
         def lie(m, files):
@@ -175,6 +209,7 @@ class VerifyTest(unittest.TestCase):
             "ruta absoluta": rezip(manifest_ok | {"/etc/x": b"x"}),
             "miembro inesperado": rezip(manifest_ok | {"extra.txt": b"x"}),
             "sin manifiesto": rezip({k: v for k, v in manifest_ok.items() if k != "manifest.json"}),
+            "nombres que sólo difieren en mayúsculas": rezip(manifest_ok | {"REPORT.md": b"x"}),
         }
         for why, archive in cases.items():
             with self.subTest(why):

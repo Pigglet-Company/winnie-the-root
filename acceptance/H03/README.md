@@ -93,13 +93,18 @@ ensayos del diseño §10 sobre DEMO-1:
 | Caso con corte tras E3 (sin hueco ni desfase) | 0 |
 | Un byte cambiado en `raw/E2` | 1: integridad de `raw/<E2>.json` y enlace con el recibo de E2; la firma sigue válida |
 | Paquete re-firmado con otra clave y `keys/export.pub` sustituida | 1: confianza (los hashes cuadran) |
-| Recibos verificados con otra clave de colector | 1: trazabilidad |
+| Recibos verificados con otra clave de colector | 1: confianza |
+| Re-firmado por el custodio con un recibo repetido, una salvedad que los datos no sostienen, un ausente declarado que está presente, un reloj distinto de la proyección o una versión de proyección no admitida | 1 |
+| Contenido firmado pero malformado (watermark que no es un objeto) | 1: estructura, con informe por eje |
 | Proyección cambiada y re-firmada por el custodio | 1: `events.ndjson` no se sigue del original de E2 |
 | Salvedad de cobertura retirada del manifiesto | 1 |
 | Paquete parcial con el original ausente declarado | 2 |
 | Original ausente sin declarar | 1 |
-| ZIP roto, entrada duplicada, `../`, ruta absoluta, miembro inesperado, sin manifiesto, enlace simbólico, expansión excesiva | 1: estructura, sin leer más |
+| ZIP roto, entrada duplicada (también sólo en mayúsculas), `../`, ruta absoluta, miembro inesperado, sin manifiesto, enlace simbólico, expansión excesiva | 1: estructura, sin leer más |
 | CLI con `python -I` y PEM externos | 2 con «íntegro con salvedades»; 1 nombrando el miembro alterado |
+
+Límites v1: una clave por papel, sin historial de rotaciones; de los perfiles viaja el digest, no
+el documento; el binario del verificador se comprueba aparte con la raíz de distribución (H04).
 
 Pendiente (H03d): caducidad con registro de borrados y modo parcial generado por el sistema. Paso humano:
 navegación alerta → original, descarga del paquete y verificación por un tercero en otra máquina en la
