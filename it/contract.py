@@ -27,6 +27,17 @@ WRITER_FIELDS = frozenset({"schema_version", "event_id", "tenant_id", "sensor_id
                            "clock", "provenance", "raw", "raw_sha256"})
 CLOCK_FIELDS = frozenset({"state", "offset_ms", "uncertainty_ms", "source"})
 PROVENANCE_FIELDS = frozenset({"producer", "version", "build", "config_ref"})
+# Esquema de payload de cada registro de interacción (diseño §9: tipo aceptado = esquema, productor y política):
+# campos permitidos y su tipo; ninguno es obligatorio porque se registra sólo lo que se observa.
+_S, _N = (str, type(None)), (int,)
+PAYLOAD = {
+    "network.connection.start": {"src": _S, "dst": _S, "interface": _S, "transport": _S},
+    "network.connection.end": {"reason": _S, "closed_by": _S, "bytes_in": _N, "bytes_out": _N},
+    "protocol.request": {"class": _S, "credential": _S, "outcome": _S, "status": _N, "profile": _S},
+    "protocol.response": {"status": _N, "outcome": _S, "bytes_out": _N},
+    "auth.result": {"method": _S, "outcome": _S, "status": _N},
+}
+MAX_TEXT = 256
 _RFC3339_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -34,6 +45,21 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 def original(kind: str, data: dict[str, Any]) -> bytes:
     """Bytes exactos del original mínimo: UTF-8, compacto, sin salto final. Se fijan una vez."""
     return json.dumps({"kind": kind, **data}, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def payload_problems(kind: str, data: Any) -> list[str]:
+    """Campos fuera del esquema del tipo, o de otro tipo; nunca copia el valor."""
+    schema = PAYLOAD.get(kind)
+    if schema is None or not isinstance(data, dict):
+        return ["payload_schema"]
+    out = []
+    for k, v in data.items():
+        types = schema.get(k)
+        if types is None:
+            out.append(f"payload_field:{k}"[:64])
+        elif isinstance(v, bool) or not isinstance(v, types) or (isinstance(v, str) and len(v) > MAX_TEXT):
+            out.append(f"payload_type:{k}")
+    return out
 
 
 def _id_ok(v: Any) -> bool:

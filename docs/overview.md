@@ -8,7 +8,8 @@ arrancarlo, saber qué debería ver y qué falta todavía. Los detalles técnico
 > apiladas de W05 (cortes 1–3: contabilidad exacta por fuente, identidad por ocurrencia, estado de cada
 > subida y pérdida del señuelo web declarada).
 > Además, las PR apiladas del piloto IT: H01 (cortes 1–3) y H02 (cortes 1–5: identidad y revocación,
-> gestión con MFA, perfil firmado, plugins aislados y contención exterior del sensor).
+> gestión con MFA, perfil firmado, plugins aislados y contención exterior del sensor), H03 (cortes a–d) y
+> H04 (corte a: contrato de plugin firmado y banner como segundo protocolo).
 > Actualizado el 30-11-2026.
 > Si este bloque no coincide con el último trabajo cerrado, la guía está desactualizada.
 
@@ -161,6 +162,7 @@ prueba que documenta a propósito una carencia conocida (ver §5).
 | Los señuelos no pueden abrir conexiones hacia Internet, hacia el ordenador que los aloja, hacia los metadatos de la nube ni entre ellos; si las reglas se instalan a medias, la salida queda cerrada | `./scripts/check_egress.sh` | Verificado en CI con Docker, incluido un fallo provocado a medias (W04). Es la prueba del laboratorio, no la de un sensor real (H02) |
 | Piloto IT: un sensor sólo puede hablar con su buzón; la gestión se hace desde una API aparte con el login de la empresa y doble factor; cada cambio de configuración va firmado y se ve si el sensor lo aplicó; un servicio colgado no tumba a los demás; y hay un procedimiento para cortar un sensor desde fuera | [docs/it-containment.md](it-containment.md) y [acceptance/H02](../acceptance/H02/README.md) | Verificado por pruebas automáticas, con las reglas de red cargadas de verdad en una red de prueba (H02, en PR). Falta la prueba en la infraestructura real del piloto, que hace una persona |
 | Piloto IT: un caso se abre con un corte fijo y enseña, con los mismos identificadores, la línea temporal (hora del sensor, hora de llegada y hora corregida con su margen), las conexiones y lo que se sabe de cada una al corte, los silencios del sensor con su aviso y su reanudación, y un grafo donde cada relación dice si se vio, se dedujo o la propone el analista. El analista deja su decisión justificada con pruebas del propio caso | [acceptance/H03](../acceptance/H03/README.md) y `it/case.py` | Verificado por pruebas automáticas con el caso de ejemplo DEMO-1 (H03a–d en PR). El original sólo lo abre quien tiene permiso y declara para qué, y queda anotado; el caso se exporta como paquete firmado por el custodio que caduca. Un tercero lo verifica sin el sistema con `it/verify.py` (0 sin reservas, 2 con salvedades, 1 fallo). Los datos caducan por plazo en todas las copias que controla el proveedor, el caso conserva la referencia de lo borrado y una restauración vuelve a aplicar los borrados antes de servir; falta la prueba con personas en la revisión |
+| Piloto IT: se puede añadir un servicio falso nuevo (el primero es un «banner» que sólo saluda) sin tocar el núcleo del sensor, si viene firmado con la clave de distribución. Uno incompatible, alterado o que pide más de lo permitido no llega a abrir su puerto y aparece como «rechazado» con el motivo; parar el banner no afecta al HTTP | [acceptance/H04](../acceptance/H04/README.md) y `it/plugin.py` | Verificado por pruebas automáticas (H04a, en PR). Falta la prueba en dos máquinas limpias con un segundo operador, que hace una persona |
 
 ## 5. Problemas conocidos del estado actual
 
@@ -182,7 +184,7 @@ El contrato completo está en [design.md](design.md). Resumen:
 | **Contención** | W04 ✔ | Cada servicio escribe solo en su sitio, con cuotas; un señuelo comprometido no contamina a los demás |
 | **Contabilidad** | W05 (cortes 1–3 en PR) | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
 | **Entrega académica (TFM)** | W06 | Una segunda persona produce una interacción ficticia, la sigue hasta el panel y explica la clasificación y cualquier hueco |
-| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03 (cortes a–d en PR), H04–H05 | Sensores con identidad propia, consola para el SOC, exportaciones verificables offline, instalación y actualización firmadas, piloto con un cliente |
+| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03 (cortes a–d en PR), H04 (corte a en PR), H05 | Sensores con identidad propia, consola para el SOC, exportaciones verificables offline, instalación y actualización firmadas, piloto con un cliente |
 | **Producto comercial** | Cierre H05 | Versión on-prem soportada que un cliente puede instalar, operar, actualizar y retirar |
 | **Opcionales** | H06, H07 | Analítica con ML y modalidades gestionada/híbrida/OT, cada una con su propia puerta de aprobación |
 
