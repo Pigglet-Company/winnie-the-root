@@ -37,7 +37,9 @@ Límites de este corte:
 - Gestión y sensor deben cargar el mismo directorio de plugins con la misma clave: el perfil firmado lleva
   el digest de las entradas del catálogo que nombra, y si difieren el sensor rechaza ese perfil
   (`manifest_mismatch` o `unknown_plugin`), no los que no usan el plugin.
-- Contención del proceso del plugin: memoria y descriptores limitados y lanzado con `python -I`, con el
+- Contención del proceso del plugin: memoria y descriptores limitados según el paquete, pila fija de 2 MB
+  para todo plugin (cada hilo reserva esa pila contra el límite de memoria; acota también la recursión) y
+  lanzado con `python -I`, con el
   mismo usuario que el sensor. Las salidas de red se cortan con la contención exterior del sensor (H02,
   [docs/it-containment.md](../../docs/it-containment.md)); CPU por cgroup y usuario propio por plugin
   quedan para el empaquetado (H04b–c).

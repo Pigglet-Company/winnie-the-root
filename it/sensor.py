@@ -91,7 +91,7 @@ class Plugin:
                    "--host", self.sup.host, "--port", str(self.conf["port"])]
             if self.name in TLS_PLUGINS:
                 cmd += ["--tls-cert", self.sup.tls_cert or "", "--tls-key", self.sup.tls_key or ""]
-        return [sys.executable, "-I", "-c", _LAUNCHER, *map(str, self.rlimits), *cmd]
+        return [sys.executable, "-I", "-c", _LAUNCHER, *map(str, (*self.rlimits, STACK_LIMIT)), *cmd]
 
     def run(self) -> None:
         backoff = 0.5
@@ -254,17 +254,18 @@ class Supervisor:
 
 
 # -- lado plugin: proceso aislado que sólo escribe líneas JSON en su salida -------------------------
-# Lanzador: `-c LAUNCHER memoria descriptores programa args…` fija los límites y hace exec del plugin, propio o
-# de un paquete. Sólo usa la biblioteca estándar. La pila se fija también: glibc reserva a cada hilo la pila de
-# RLIMIT_STACK (8 MB por defecto), que cuenta contra RLIMIT_AS; con un hilo por conexión, unas pocas conexiones
-# agotaban el límite de memoria y el hilo nuevo no arrancaba (conexión cerrada sin saludo).
-_THREAD_STACK = 2 * 1024 * 1024
-_LAUNCHER = f"""import os, resource, sys
-for res, value in ((resource.RLIMIT_AS, int(sys.argv[1])), (resource.RLIMIT_NOFILE, int(sys.argv[2])),
-                   (resource.RLIMIT_STACK, {_THREAD_STACK})):
+# Lanzador: `-c LAUNCHER memoria descriptores pila programa args…` fija los límites y hace exec del plugin,
+# propio o de un paquete. Sólo usa la biblioteca estándar. La pila es fija para todo plugin (no la declara el
+# paquete): glibc reserva a cada hilo la pila de RLIMIT_STACK (8 MB por defecto), que cuenta contra RLIMIT_AS;
+# con un hilo por conexión, unas pocas conexiones agotaban el límite de memoria y el hilo nuevo no arrancaba
+# (conexión cerrada sin saludo). 2 MB acotan también la recursión del hilo principal del plugin.
+STACK_LIMIT = 2 * 1024 * 1024
+_LAUNCHER = """import os, resource, sys
+for res, arg in ((resource.RLIMIT_AS, 1), (resource.RLIMIT_NOFILE, 2), (resource.RLIMIT_STACK, 3)):
+    value = int(sys.argv[arg])
     soft, hard = resource.getrlimit(res)
     resource.setrlimit(res, (value if hard == resource.RLIM_INFINITY else min(value, hard), hard))
-os.execv(sys.argv[3], sys.argv[3:])
+os.execv(sys.argv[4], sys.argv[4:])
 """
 
 
