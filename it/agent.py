@@ -39,6 +39,34 @@ PRODUCER = {"producer": "it-http-listener", "version": "1.0.0", "build": "dev", 
 COUNTERS = ("produced", "acked", "duplicate", "rejected", "conflict", "lost", "discarded")
 UNKNOWN_CLOCK = {"state": "unknown", "offset_ms": None, "uncertainty_ms": None, "source": None}
 
+# Esquema de la cola (PRAGMA user_version: el mayor esquema escrito en ella). Una versión escribe QUEUE_SCHEMA y
+# sabe leer el rango QUEUE_READS. Un cambio de formato va en tres releases: expandir (lee N y N+1, escribe N),
+# luego escribir N+1 (sólo se instala sobre una que ya lo lee) y contraer (deja de leer N). Así la versión
+# anterior a cada paso siempre sabe leer lo que hay en disco y sigue siendo destino de reversión.
+QUEUE_SCHEMA = 1
+QUEUE_READS = (1, 1)             # (mínimo, máximo), con QUEUE_SCHEMA dentro
+
+
+def can_read(found: int, reads: tuple[int, int] | list[int] = QUEUE_READS) -> bool:
+    """Si una versión con ese rango de lectura sabe abrir una cola de esquema `found` (0: no hay cola)."""
+    return found == 0 or reads[0] <= found <= reads[1]
+
+
+class QueueSchemaError(Exception):
+    """La cola en disco tiene un esquema que esta versión no sabe leer."""
+
+
+def queue_schema(path: str | os.PathLike) -> int:
+    """Esquema de una cola existente sin abrirla para escribir (0: no existe)."""
+    if not os.path.exists(path):
+        return 0
+    db = sqlite3.connect(f"file:{os.fspath(path)}?mode=ro", uri=True)
+    try:
+        return db.execute("PRAGMA user_version").fetchone()[0] or QUEUE_READS[0]
+    finally:
+        db.close()
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS counters (boot_id TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,
                                      PRIMARY KEY (boot_id, name));   -- por arranque (diseño §9)
@@ -74,10 +102,14 @@ class Agent:
         self.loss_unknown = False
         self.full = False
         self.health: Optional[Callable[[], dict[str, Any]]] = None   # salud de plugins para el latido
+        found = queue_schema(path)
+        if not can_read(found):
+            raise QueueSchemaError(f"queue_schema:{found}")
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.executescript(_SCHEMA)
+        self.db.execute(f"PRAGMA user_version={max(found, QUEUE_SCHEMA)}")
         self.boot_id = str(uuid.uuid4())
         self.seq = 0
         with self.db:
