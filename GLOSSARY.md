@@ -421,3 +421,50 @@ _Avoid_: expediente a secas (se confunde con un caso), informe de entrega
 **Entrega aceptada**:
 Una entrega cuyo expediente está completo y cuya versión entregada es la que el cliente aceptó. Mientras falte algo la versión sigue candidata, y cada pendiente tiene su dueño.
 _Avoid_: release (es un canal), entrega firmada, go-live
+
+
+## Priorización asistida
+
+**Instante de decisión**:
+El momento en que se ordena una sesión técnica para revisión: poco después de que el colector reciba su primer evento. Sólo cuenta lo recibido hasta entonces, aunque algo observado antes llegue más tarde.
+_Avoid_: timestamp, hora de la sesión
+
+**Turno de revisión**:
+La cola que el SOC revisa en un turno, con un presupuesto fijo de K revisiones acordado antes de evaluar. Una sesión entra en la cola del turno siguiente a su instante de decisión.
+_Avoid_: ventana (es del piloto), lote
+
+**Positivos@K**:
+Cuántas de las K primeras sesiones de un turno resultaron, tras la adjudicación, merecer investigación. Es la medida con la que se comparan la regla y el modelo.
+_Avoid_: precisión, accuracy
+
+**Etiqueta desconocida**:
+La de una sesión que nadie adjudicó dentro de su turno de revisión, o cuyos revisores discreparon sin adjudicación. Ni positiva ni negativa.
+_Avoid_: negativa por defecto, sin alerta
+
+**Campaña**:
+Sesiones casi duplicadas (el mismo bot, payload o familia) que se tratan como una sola unidad: nunca se reparten entre el entrenamiento y la evaluación.
+_Avoid_: caso (es la investigación), cluster
+
+**Abstención**:
+Cuando el modelo no puntúa una sesión porque le falta algo para hacerlo con fundamento (un hueco, una fuente impugnada o un esquema desconocido). La sesión sigue en la cola según la regla.
+_Avoid_: error, puntuación cero
+
+**Snapshot del dataset**:
+La foto inmutable y firmada de las sesiones de un tenant con las que se entrena y evalúa, con su finalidad, usos permitidos, vencimiento y particiones. Al vencer el permiso deja de usarse.
+_Avoid_: exportación (es un paquete evidence/1), copia (es de la consola)
+
+**Modelo apto**:
+El modelo cuya mejora sobre la regla y el orden cronológico se sostiene con confianza en un periodo futuro y en un sensor que nunca vio, sin empeorar los casos críticos ni el coste. Sólo un modelo apto entra en sombra.
+_Avoid_: candidato (candidata es un canal), modelo promovido
+
+**Sombra**:
+El modelo puntúa las sesiones reales pero la cola sigue ordenada por la regla; sirve para comparar ambos turno a turno antes de que una persona lo active.
+_Avoid_: canario (es de las actualizaciones), beta
+
+**Alias activo**:
+Lo que ordena de verdad la cola de un tenant: la regla o un modelo concreto. Sólo una persona lo pasa de la regla a un modelo.
+_Avoid_: modelo en producción, despliegue
+
+**Vuelta a la regla**:
+Desactivar el modelo de un tenant y ordenar otra vez con la regla, porque venció el permiso, cambió el esquema, hubo drift o coste excesivo, o quedó por debajo de la regla en dos turnos revisados.
+_Avoid_: rollback (es de las actualizaciones), apagado

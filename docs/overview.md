@@ -16,7 +16,9 @@ arrancarlo, saber qué debería ver y qué falta todavía. Los detalles técnico
 > triage contrabalanceado con adjudicación ciega, mediciones con su incertidumbre, ejercicio PSIRT y acta de
 > piloto; el piloto real y sus firmas son del cliente) y el cierre de H05 (expediente de entrega on-prem:
 > alcance, derechos por activo, diferencias con el build pilotado y cuatro expedientes enlazados; la entrega
-> sigue candidata hasta las aprobaciones del cliente y los responsables).
+> sigue candidata hasta las aprobaciones del cliente y los responsables) y H06 (priorización asistida
+> evaluada en local: snapshot del dataset sin fuga, comparación con la regla, sombra y vuelta a la regla; los
+> datos reales, su autorización y la decisión de activar son del cliente).
 > Actualizado el 02-12-2026.
 > Si este bloque no coincide con el último trabajo cerrado, la guía está desactualizada.
 
@@ -175,6 +177,7 @@ prueba que documenta a propósito una carencia conocida (ver §5).
 | Piloto IT: un cliente que no permite ninguna conexión al proveedor puede instalar y actualizar desde el bundle firmado, sin red, también como imagen de contenedor; una prueba automática cuenta lo que intenta salir durante instalación, error, investigación, exportación y actualización (cero). Restaurar una copia deja un acta y sólo se hace en una consola que entiende sus datos | [docs/it-offline-support.md](it-offline-support.md) y [acceptance/H04](../acceptance/H04/README.md) | Verificado por pruebas automáticas (H04d, en PR). Falta medirlo desde fuera con la WAN bloqueada en las dos máquinas limpias y restaurar con las claves propias del cliente, que hacen personas |
 | Piloto IT: el piloto con un cliente se mide con herramientas del propio bundle. Se comprueba que el acuerdo previo está completo, se reparten los escenarios de triage entre logs y consola de forma equilibrada y sin que quien adjudica los resultados sepa cuál usó cada uno, y cada medida sale con su margen de error o como «pendiente» con cuántas observaciones más hacen falta. Los datos sintéticos o de fuera de las ventanas acordadas no cuentan, y los resultados sólo valen para ese cliente, perfil y topología. También se comprueba el ejercicio PSIRT (el ensayo del equipo de respuesta a vulnerabilidades) contra los plazos legales de 24 h y 72 h, y se redacta el acta: no permite promover la versión si falta algún dato | `python3 it/pilot.py …` ([acceptance/H05](../acceptance/H05/README.md)) | Verificado por pruebas (H05). El piloto real, el ensayo con el equipo real y las firmas son del cliente: pendientes |
 | Entrega on-prem: antes de entregar la versión comercial se comprueba que el alcance está completo (sistemas y versiones soportados, objetivos de servicio, soporte, equipo de respuesta a vulnerabilidades, parches, avisos y fin de soporte), que cada pieza entregada tiene sus derechos cerrados y aprobados, qué cambió respecto de la versión probada en el piloto y qué pruebas hay que repetir. La entrega sólo queda aceptada cuando la versión entregada es la aceptada y están completos los expedientes de código, despliegue, piloto y aprobaciones; si no, sigue como candidata y dice qué falta y de quién depende. No promete aprendizaje automático, servicio gestionado ni OT | `python3 it/delivery.py …` ([acceptance/H05-cierre](../acceptance/H05-cierre/README.md), [guía](it-delivery.md)) | Verificado por pruebas (cierre H05). La entrega concreta, las pruebas en el cliente y las firmas: pendientes |
+| Priorización asistida (opcional): con autorización del dueño de los datos, se construye una foto firmada de las sesiones de un tenant sin que se cuele información del futuro, y se comprueba si un modelo sencillo ordena la cola de revisión mejor que la regla visible en un periodo posterior y en un sensor que no vio. Si no mejora con confianza, falta muestra o falta permiso, la regla sigue; si mejora, pasa a «sombra» y sólo una persona lo activa. Vuelve solo a la regla si vence el permiso, cambian los datos o rinde peor. No predice ataques y no se entrega con el bundle | `python3 ml/dataset.py …`, `python3 ml/model.py …` ([acceptance/H06](../acceptance/H06/README.md), [guía](it-ml.md)) | Verificado por pruebas con datos generados (H06). Datos reales, autorización, K, coste y activación: pendientes |
 
 ## 5. Problemas conocidos del estado actual
 
@@ -198,7 +201,7 @@ El contrato completo está en [design.md](design.md). Resumen:
 | **Entrega académica (TFM)** | W06 | Una segunda persona produce una interacción ficticia, la sigue hasta el panel y explica la clasificación y cualquier hueco |
 | **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03 (cortes a–d en PR), H04 (cortes a–d en PR), H05 (instrumentación en PR; piloto con el cliente pendiente) | Sensores con identidad propia, consola para el SOC, exportaciones verificables offline, instalación y actualización firmadas, piloto con un cliente |
 | **Producto comercial** | Cierre H05 (expediente de entrega en PR; entrega y aceptación con el cliente pendientes) | Versión on-prem soportada que un cliente puede instalar, operar, actualizar y retirar |
-| **Opcionales** | H06, H07 | Analítica con ML y modalidades gestionada/híbrida/OT, cada una con su propia puerta de aprobación |
+| **Opcionales** | H06 (herramientas de evaluación en PR; datos reales y activación pendientes del cliente), H07 | Analítica con ML y modalidades gestionada/híbrida/OT, cada una con su propia puerta de aprobación |
 
 ## 7. Consejos para trabajar en el proyecto
 

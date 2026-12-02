@@ -1,0 +1,2 @@
+# Herramientas de H06 (ml/), fuera del bundle on-prem. Snapshot Parquet del dataset.
+pyarrow==26.0.1
