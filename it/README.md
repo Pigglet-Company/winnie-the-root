@@ -71,6 +71,12 @@ vuelve al conjunto permitido (instalada, no vetada ni fuera de soporte, y capaz 
 `next` decide el siguiente anillo del despliegue y `retire` da de baja la instalación conservando su historial
 y las claves públicas. El fin de soporte lo fija la raíz (`release.py eol`).
 
+Sin red (H04d): `release.py build --wheels` mete en el bundle firmado un wheel por componente y un
+`requirements.lock` con su huella (`pip --no-index --require-hashes`); `Containerfile` construye desde él una
+imagen OCI con la base fijada por digest y `--network none`. La consola guarda su esquema y sigue, con la cola,
+la regla de expandir → escribir → contraer; `retention.py restore` sólo carga copias de un esquema que lee y
+deja el **acta de restauración**. Guía para el cliente sin salida: [docs/it-offline-support.md](../docs/it-offline-support.md).
+
 Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
 conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte
 de su vNIC y la sonda que, desde una VM controlada, comprueba que sólo alcanza el buzón en IPv4 e IPv6. `containment.py observe` lee los contadores

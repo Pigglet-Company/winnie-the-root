@@ -144,10 +144,55 @@ Límites de este corte:
 - Las releases anteriores a H04c no declaran esquema: se tratan como escritoras y lectoras del esquema 1.
 - Los recibos viven en la base de la consola, que `update.py` no toca: el código de la consola se actualiza
   igual, pero la recepción con datos intactos sólo está probada para la cola del sensor. La migración de su esquema y el acta de
-  restauración desde snapshot llegan con la instalación offline (H04d).
+  restauración llegan en H04d.
 - `next` decide con los informes que recibe (versión y desde cuándo de cada `status`, sano o no según la
   consola): el latido aún no lleva la versión instalada, así que el operador los reúne.
 - La retirada sobrescribe y borra las claves privadas de `keys/`; en SSD o con copias no garantiza que no
   quede rastro. Revocar el certificado del sensor (`collector.py revoke`) es del operador.
 - **Pendiente** de personas: update y vuelta en las dos VM limpias con un segundo operador, con tiempos y
   medición externa de conexiones con la WAN bloqueada.
+
+## H04d · Instalación sin red, OCI por digest, esquema de la consola, acta de restauración y soporte offline
+
+La consola guarda su **esquema** (`schema_meta`; una consola anterior sin él se lee como esquema 1) y cada
+release declara, junto al de la cola, qué esquema de consola escribe y cuáles lee. `update.py` aplica a los dos
+la misma regla de expandir → escribir → contraer (`no_expand_step`), el colector se niega a abrir una base que
+no sabe leer (falla la salud y la actualización vuelve sola) y `retention.restore` sólo carga una copia en una
+consola que lee su esquema. Con `--wheels`, el bundle firmado lleva un wheel por componente del cierre y un
+`requirements.lock` con su huella, de modo que se instala con `pip --no-index --require-hashes` y, con
+`it/Containerfile` (base fijada por digest), como imagen OCI construida y arrancada con `--network none`.
+Guía para el cliente sin salida: [docs/it-offline-support.md](../../docs/it-offline-support.md).
+
+```bash
+python3 -m pip download --only-binary=:all: -d wheels -r it/requirements.txt          # máquina de build
+python3 it/release.py build --src . --version 0.4.2 --key release.pem --out dist --wheels wheels
+python3 it/retention.py backup  --tenant T1 --dsn "$DSN" --client-pub cliente.pub.pem --dir copias
+python3 it/retention.py journal --tenant T1 --dsn "$DSN" --out registro.json
+python3 it/retention.py restore --tenant T1 --dsn "$DSN_NUEVA" --backup copias/T1-<id>.wnb --client-key cliente.pem \
+        --journal registro.json --key colector.pub.pem --operator "nombre" --record acta.json
+./tests/check_it_offline_install.sh --oci                                             # (CI: job source)
+cd tests && python3 -m unittest test_it_store test_it_update test_it_retention test_it_release -v
+```
+
+| Prueba de la ficha | Esperado | Observado |
+|---|---|---|
+| Esquema de la consola | La consola registra su esquema y no abre uno que no sabe leer (`console_schema:N`); una anterior al registro es esquema 1 | `test_a_console_records_its_schema_and_refuses_one_it_cannot_read`, `test_a_console_from_before_the_schema_record_is_read_as_schema_1` |
+| Migración compatible de la consola | Escribir un esquema nuevo de consola sin expandir antes es `no_expand_step`, igual que en la cola | `test_a_console_schema_change_also_needs_its_expand_step` |
+| Restaurar en una consola compatible | Una copia de un esquema que la consola no lee se rechaza (`schema_incompatible:N`) sin cargar nada | `test_a_backup_is_only_restored_into_a_console_that_reads_its_schema` |
+| Acta de restauración | `backup` → `journal` → `restore` por línea de comandos en una base nueva: el acta dice operador, duración, copia (huella y esquema), borrados reaplicados, caducados y recibos que verifican con la clave del colector (7/7) o no con otra (0/7), y lo que queda pendiente de personas | `test_the_restore_drill_runs_from_the_command_line_and_leaves_a_record` |
+| Instalación sin red | Sin wheels el canal `release` no sale (`no_wheels`); con ellos, un wheel por componente con su huella en `requirements.lock`; un wheel que sobra o de otra versión (`wheel_unexpected`) o que falta (`wheel_missing`) se rechaza | `test_an_offline_bundle_carries_a_wheel_for_every_component_and_a_lock_with_its_hash`, `test_the_release_channel_comes_out_with_every_decision_resolved_and_a_bulletin` |
+| Cero salida por fase | En un espacio de red cuya única salida es una interfaz ficticia con contador nftables (IPv4, IPv6 y DNS; el contador se comprueba antes con dos conexiones de prueba): instalación desde el bundle, error, investigación, export y actualización dan **0 paquetes** de salida | `tests/check_it_offline_install.sh` (CI, job `source`) |
+| OCI por digest | La imagen se construye desde el bundle con `--network none`, arranca sin red y de sólo lectura, e imprime el digest con el que se despliega | `tests/check_it_offline_install.sh --oci` (CI; aquí no hay Docker sin contraseña) |
+
+Límites de este corte:
+
+- El contador de salida está en el propio host y no cuenta ICMPv6 (lo emite el núcleo al levantar la interfaz).
+  Las suites de cada fase usan lo instalado desde el bundle, pero no son la consola en servicio con su UI.
+- Los wheels son del Python del build (`provenance.json`, `builder.python`): el cliente usa ese intérprete o el
+  de la imagen, que tiene la misma versión.
+- El digest de la imagen se obtiene al construirla en el cliente; la declaración firmada cubre el bundle
+  del que sale, no la imagen. Una imagen firmada por el proveedor y publicada en un registro queda fuera.
+- **Pendiente** de personas: instalación y update en las dos VM limpias con un segundo operador y tiempos;
+  medición **externa** de conexiones con la WAN bloqueada en instalación, error, investigación, export y update;
+  restauración con las claves propias del cliente, tras perder el host de la consola, y firma del acta por el
+  cliente; revisión independiente de seguridad y autorización de red, finalidad y plazos antes de datos del cliente.

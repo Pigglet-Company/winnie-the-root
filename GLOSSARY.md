@@ -257,6 +257,14 @@ _Avoid_: versiones anteriores (no todas lo son)
 La versión del formato en que el agente guarda la cola en disco. Cada versión del software declara cuál escribe y qué rango sabe leer; un cambio va en tres versiones (expandir para leer ambos, escribir el nuevo, contraer) para que la anterior a cada paso siga siendo destino de reversión.
 _Avoid_: migración (es el cambio, no el formato), versión de base de datos
 
+**Esquema de la consola**:
+La versión del formato de los datos que guarda la consola de un tenant. Sigue la misma regla de tres pasos que el esquema de cola, y una copia sólo se restaura en una consola que sabe leer el suyo.
+_Avoid_: versión de la base, migración
+
+**Instalación sin red**:
+Instalar o actualizar sólo desde lo que trae el bundle firmado, sin ninguna conexión, ni al proveedor ni a un repositorio de paquetes. Es lo que exige un cliente que no admite salida al proveedor.
+_Avoid_: instalación offline (a secas), air-gapped
+
 **Fin de soporte**:
 El último día en que la raíz admite una versión: pasado, no se instala ni se vuelve a ella. Consta en el documento de confianza.
 _Avoid_: EOL, versión retirada, versión vetada (se prohíbe ya, no en una fecha)
@@ -340,6 +348,10 @@ _Avoid_: tombstone, registro borrado
 **Registro de borrados**:
 La lista encadenada y firmada de lápidas y revocaciones de un tenant. Se guarda aparte de los backups y se vuelve a aplicar al restaurar, antes de servir.
 _Avoid_: journal (a secas), log de borrado
+
+**Acta de restauración**:
+La constancia de una restauración: quién la hizo, cuándo y cuánto tardó, de qué copia, cuántos borrados se reaplicaron, cuántos recibos verifican y qué queda por comprobar en persona. La firma el cliente.
+_Avoid_: informe de restore, log de restauración
 
 **Copia bajo control**:
 Cada lugar donde el proveedor guarda datos del tenant (almacén, backup, descarga de una exportación) y en el que puede confirmar la caducidad.
