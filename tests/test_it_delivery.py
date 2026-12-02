@@ -147,21 +147,34 @@ def signed(owner):
     return {"by": owner, "date": "2027-03-01", "channel": "acta firmada en papel", "owner": owner}
 
 
+PILOTED = {"version": "0.5.0-rc1", "digest": DIGEST}
+
+
 def acta():
-    return {"format": "winnie-pilot-record/1", "version": "0.5.0-rc1", "decision": "promover",
-            "targets": {"slo": {"search_ms": "p95 <= 800"}},
+    """Lo que deja pilot.record() de un piloto que promueve."""
+    return {"format": "winnie-pilot-record/1", "version": "0.5.0-rc1", "decision": "promover", "pending": [],
+            "observed": {"cost_per_sensor_month": {"status": "medido", "value": 41.5}},
+            "targets": {"slo": {"search_ms": "p95 <= 800"}, "support": "laborables 9-18 CET, 2 personas"},
+            "psirt": [{"exercise_id": "T1", "situation": "vulnerabilidad explotada", "result": "superado",
+                       "release": "0.5.0-rc1"}],
             "signatures_pending": ["cliente", "Dueño de la red", "Dueño de los datos"]}
+
+
+def licenses(status="resuelta"):
+    return {"components": {"winnie-it": {"license": "LicenseRef-Winnie", "status": status,
+                                         "decides": "titular del producto (cierre H05)"},
+                           "cryptography==50.0.2": {"license": "Apache-2.0 OR BSD-3-Clause", "status": "resuelta"}}}
 
 
 def full_spec():
     """Una entrega completa: todo cerrado y aprobado por las personas que corresponde."""
     return {
         "version": "0.5.0", "scope": copy.deepcopy(SCOPE), "assets": copy.deepcopy(ASSETS),
-        "delivered_digest": DIGEST, "accepted_digest": DIGEST,
-        "build": {"same": True, "suites": []}, "repeated": [],
+        "piloted": dict(PILOTED), "delivered_digest": DIGEST, "accepted_digest": DIGEST,
+        "licenses": licenses(),
         "repo": {k: done(f"repo:{k}") for k in delivery.REPO_ITEMS},
         "deployment": {k: done(f"despliegue:{k}") for k in delivery.DEPLOYMENT_ITEMS},
-        "pilot": {"record": acta(), "owner": OWNER,
+        "pilot": {"record": acta(), "owner": OWNER, "case": "acceptance/H05/caso-piloto.zip (verify.py)",
                   "signatures": {"by": ["cliente", "Dueño de la red", "Dueño de los datos"],
                                  "date": "2027-02-20", "channel": "acta firmada en papel"}},
         "human": {k: signed("Cliente piloto S.A." if k == "client_acceptance" else OWNER)
@@ -177,7 +190,15 @@ class DossierTest(unittest.TestCase):
                          dict.fromkeys(("repo", "deployment", "pilot", "human"), "completo"))
         self.assertEqual(d["pending"], [])
         self.assertEqual({a["asset"] for a in d["delivered"]}, {"sensor", "consola", "reglas", "informes"})
-        self.assertTrue(all(a["digest"] == DIGEST and a["verify"] for a in d["delivered"]))
+
+    def test_each_delivered_asset_says_how_the_client_verifies_it(self):
+        how = {a["asset"]: a for a in delivery.dossier(full_spec())["delivered"]}
+        self.assertEqual(how["sensor"]["digest"], DIGEST)
+        self.assertIn("release.py verify", how["sensor"]["verify"])
+        self.assertIn("winnie-it-0.5.0.release.json", how["reglas"]["verify"])
+        self.assertIsNone(how["informes"]["digest"])          # los genera el cliente
+        self.assertIn("verify.py", how["informes"]["verify"])
+        self.assertEqual([p["os"] for p in how["sensor"]["coverage"]["platforms"]], ["Debian 12"])
 
     def test_a_missing_client_acceptance_keeps_the_candidate_and_names_its_owner(self):
         spec = full_spec()
@@ -207,18 +228,53 @@ class DossierTest(unittest.TestCase):
         self.assertIn({"record": "repo", "item": "digest entregado distinto del aceptado", "owner": OWNER},
                       d["pending"])
 
+    def changed_build(self, **build):
+        new = "c" * 64
+        return full_spec() | {"delivered_digest": new, "accepted_digest": new,
+                              "build": {"piloted": DIGEST, "candidate": new, "same": False, "suites": [],
+                                        "review": []} | build}
+
     def test_a_build_changed_since_the_pilot_needs_its_affected_suites_repeated(self):
-        spec = full_spec() | {"build": {"same": False, "suites": ["tests/test_it_pilot.py"],
-                                        "changed": ["it/pilot.py"]}}
+        spec = self.changed_build(suites=["tests/test_it_pilot.py"], changed=["it/pilot.py"])
         d = delivery.dossier(spec)
         self.assertEqual(d["status"], "candidata")
         self.assertIn({"record": "repo", "item": "repetir tests/test_it_pilot.py", "owner": OWNER}, d["pending"])
         spec["repeated"] = ["tests/test_it_pilot.py"]
         self.assertEqual(delivery.dossier(spec)["status"], "aceptada")
 
+    def test_a_changed_guide_must_be_reviewed_and_does_not_demand_every_suite(self):
+        spec = self.changed_build(review=["docs/it-delivery.md"], changed=["docs/it-delivery.md"])
+        self.assertEqual(delivery.dossier(spec)["records"]["repo"]["pending"],
+                         [{"record": "repo", "item": "revisar docs/it-delivery.md", "owner": OWNER}])
+        spec["reviewed"] = ["docs/it-delivery.md"]
+        self.assertEqual(delivery.dossier(spec)["status"], "aceptada")
+
+    def test_a_build_diff_of_other_bundles_or_a_hand_written_same_does_not_count(self):
+        for build in ({"piloted": "d" * 64}, {"candidate": DIGEST}):
+            spec = self.changed_build(**build)
+            self.assertIn({"record": "repo", "owner": OWNER,
+                           "item": "diferencias con el build pilotado sin calcular sobre estos bundles"},
+                          delivery.dossier(spec)["pending"])
+        spec = self.changed_build()
+        spec["build"] = {"same": True}
+        self.assertEqual(delivery.dossier(spec)["status"], "candidata")
+
+    def test_a_pending_third_party_license_keeps_the_candidate_with_who_decides(self):
+        spec = full_spec() | {"licenses": licenses("pendiente")}
+        self.assertIn({"record": "repo", "item": "licencia de winnie-it", "owner": "titular del producto (cierre H05)"},
+                      delivery.dossier(spec)["pending"])
+        del spec["licenses"]
+        self.assertEqual(delivery.dossier(spec)["records"]["repo"]["status"], "pendiente")
+
     def test_the_pilot_record_counts_only_promoted_signed_and_with_the_slo_of_the_scope(self):
         for change in (lambda s: s["pilot"]["record"].update(decision="pendiente"),
                        lambda s: s["pilot"]["signatures"]["by"].remove("cliente"),
+                       lambda s: s["pilot"]["signatures"].update(by="cliente, Dueño de la red, Dueño de los datos"),
+                       lambda s: s["pilot"]["record"].update(version="0.4.0"),
+                       lambda s: s["pilot"]["record"]["observed"].clear(),
+                       lambda s: s["pilot"]["record"]["targets"].pop("support"),
+                       lambda s: s["pilot"]["record"]["psirt"][0].update(release="0.4.0"),
+                       lambda s: s["pilot"].pop("case"),
                        lambda s: s["scope"]["slo"].append({"metric": "install_s", "target": "p90 <= 600",
                                                            "source": "contrato"})):
             spec = full_spec()
@@ -239,6 +295,12 @@ class DossierTest(unittest.TestCase):
         d = delivery.dossier(full_spec())
         self.assertEqual(d["not_promised"],
                          ["datasets", "pesos", "ML por cliente (H06)", "gestionado o híbrido (H07)", "OT (H07)"])
+
+    def test_without_the_holders_distribution_authorization_nothing_is_accepted(self):
+        spec = full_spec()
+        spec["human"]["distribution_authorization"] = {"owner": "Titular de los derechos"}
+        self.assertIn({"record": "human", "item": "distribution_authorization", "owner": "Titular de los derechos"},
+                      delivery.dossier(spec)["pending"])
 
     def test_the_template_for_the_client_is_a_candidate_with_every_approval_pending(self):
         d = delivery.dossier(json.loads((REPO / "it/delivery.example.json").read_text()))
@@ -265,7 +327,7 @@ class CommandLineTest(unittest.TestCase):
     def test_scope_gaps_exit_one_and_malformed_input_is_refused_with_its_reason(self):
         gaps = self.run_cli("scope", self.write(SCOPE | {"eol": ""}))
         self.assertEqual((gaps.returncode, gaps.stdout.split()), (1, ["eol"]))
-        bad = self.run_cli("dossier", self.write({"assets": {}}))
+        bad = self.run_cli("dossier", self.write({"version": "0.5.0", "assets": {}}))
         self.assertEqual(bad.returncode, 2)
         self.assertIn("rechazado: asset_undeclared:sensor", bad.stderr)
 

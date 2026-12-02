@@ -25,17 +25,23 @@ deja candidata y lista lo pendiente con su dueño. Plantilla: [it/delivery.examp
    entrada CVD del PSIRT; política de parches; canal de avisos; fecha de fin de soporte; esta guía. `delivery.py scope`.
 2. **Derechos por activo** (`assets`): de cada activo que llega, licencia, avisos, destinatario, derechos,
    propósito, vigencia, retirada y quién lo aprobó; los que no llegan constan como no entregados. Las
-   licencias de terceros siguen en `it/licenses.json`: una release no sale con alguna pendiente.
+   decisiones de licencia van en `licenses` (el contenido de `it/licenses.json` del bundle entregado): cada
+   componente que no conste como resuelto deja la entrega pendiente de quien lo decide.
 3. **Build**: si el bundle candidato no es el pilotado, `delivery.py diff pilotado.tar.gz candidato.tar.gz`
    lista los ficheros cambiados y las suites a repetir (las que importan el módulo cambiado; todas y la
    instalación sin red si cambian dependencias, licencias, plugins, Containerfile, constructor o imagen
-   base; las guías piden revisión). Se apuntan en `repeated` cuando se han repetido.
+   base; las guías piden revisión). Su salida va en `build` tal cual: sólo cuenta si compara el digest
+   pilotado (`piloted`, con la versión del acta) con el entregado. Las suites se apuntan en `repeated`
+   cuando se han repetido y las guías en `reviewed` cuando se han revisado.
 4. **Cuatro expedientes enlazados**: repo/build (commit, digest, procedencia, SBOM, licencias, suites,
    firma), despliegue (instalación offline, ACL, revocación, pérdida del host, restore con claves del
-   cliente, rollback, ZIP validado por tercero), piloto (acta que promueve, firmada por todos los que pedía
-   y con los SLO del alcance) y humano (revisión de seguridad, aplicabilidad de obligaciones y plazos,
-   responsables, condiciones de soporte, derechos, aceptación del cliente con fecha y canal).
-5. El **digest entregado** debe ser el **aceptado**. La autorización de distribución es del titular.
+   cliente, rollback, ZIP validado por tercero), piloto (acta de la versión pilotada que promueve sin
+   pendientes, con el coste por sensor medido, el soporte acordado, un ejercicio PSIRT superado de esa
+   versión y los SLO del alcance, firmada por todos los que pedía, y el caso reproducible en `pilot.case`)
+   y humano (revisión de seguridad, aplicabilidad de obligaciones y plazos, responsables, condiciones de
+   soporte, derechos, autorización de distribución del titular y aceptación del cliente, cada una con quién,
+   fecha y canal).
+5. El **digest entregado** debe ser el **aceptado**.
 
 ## 3. Actualizar, sacar copia y migrar antes del fin de soporte
 
@@ -58,3 +64,7 @@ verifica un paquete `evidence/1` con las claves públicas del custodio y de reci
 cliente conserva esas claves públicas (`trust/` de la instalación y las que reciba con cada entrega) y el
 propio `verify.py` de la última versión soportada. Un informe corregido es un informe nuevo enlazado, nunca
 una sobrescritura.
+
+Que un paquete verifique prueba que no se alteró desde que se firmó; **no** prueba que esté completo (lo
+que no se capturó no aparece), que el reloj de quien lo capturó fuera correcto ni quién era la persona
+detrás de una cuenta o un equipo.

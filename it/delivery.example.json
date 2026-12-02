@@ -30,7 +30,7 @@
       "deputy": "Suplente PSIRT",
       "intake": "CVD por correo cifrado"
     },
-    "patches": "correcciones de seguridad en 0.5.x hasta EOL",
+    "patches": "correcciones de seguridad en 0.5.x hasta el fin de soporte",
     "advisories": "aviso firmado por el canal de entrega",
     "eol": "2028-06-30",
     "migration_guide": "docs/it-delivery.md"
@@ -93,13 +93,25 @@
       "owner": "Titular de los derechos"
     }
   },
+  "piloted": {
+    "version": "<versión del acta de piloto>",
+    "digest": "<sha256 del bundle pilotado>"
+  },
   "delivered_digest": "<sha256 del bundle aceptado>",
   "accepted_digest": "<sha256 del bundle aceptado>",
   "build": {
-    "same": true,
-    "suites": []
+    "note": "salida de: python3 it/delivery.py diff pilotado.tar.gz candidato.tar.gz",
+    "piloted": "<sha256 del bundle pilotado>",
+    "candidate": "<sha256 del bundle aceptado>",
+    "same": false,
+    "suites": [],
+    "review": []
   },
   "repeated": [],
+  "reviewed": [],
+  "licenses": {
+    "note": "contenido de it/licenses.json del bundle entregado"
+  },
   "repo": {
     "commit": {
       "ref": "",
@@ -183,7 +195,8 @@
       "by": [],
       "date": "",
       "channel": ""
-    }
+    },
+    "case": ""
   },
   "human": {
     "security_review": {
@@ -215,6 +228,12 @@
       "date": "",
       "channel": "",
       "owner": "Responsable de producto"
+    },
+    "distribution_authorization": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Titular de los derechos"
     },
     "client_acceptance": {
       "by": "",
