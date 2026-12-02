@@ -34,7 +34,9 @@ def rfc(d):
 
 
 def spec(**over):
-    s = {"tenant_id": "t1", "purpose": "entrenamiento_cliente", "k": 2,
+    s = {"tenant_id": "t1", "purpose": "entrenamiento_cliente",
+         "preregistered": {"k": 2, "cost_limit_min_per_case": 30, "seed": 7, "agreed_by": "Responsable del SOC",
+                           "agreed_at": "2026-12-20"},
          "authorization": {"uses": ["servicio", "entrenamiento_cliente"], "license": "contrato piloto §4",
                            "expires": "2027-06-30", "approved_by": "Dueño de los datos", "approved_at": "2027-01-01"},
          "shift_origin": rfc(ORIGIN), "train_end": rfc(ORIGIN + 30 * SHIFT),
@@ -170,6 +172,67 @@ class BuildTest(unittest.TestCase):
             dataset.build(s, self.w.events, self.w.labels, TODAY)
 
 
+@unittest.skipIf(dataset is None, "sin cryptography")
+class ReviewFindingsTest(unittest.TestCase):
+    def setUp(self):
+        self.w = World(shifts=3, sensors=("s1",))
+
+    def rows(self, s=None):
+        return {r["session_id"]: r for r in dataset.build(s or spec(), self.w.events, self.w.labels, TODAY)["rows"]}
+
+    def test_a_service_purpose_or_no_preregistration_does_not_build(self):
+        s = spec(purpose="servicio")
+        s["authorization"]["uses"].append("servicio")
+        self.assertEqual(dataset.enablement(s, TODAY),
+                         ["purpose (servicio no permite construir un dataset de entrenamiento)"])
+        self.assertEqual(dataset.enablement(spec(preregistered={"k": 2}), TODAY),
+                         ["preregistered.cost_limit_min_per_case", "preregistered.agreed_by",
+                          "preregistered.agreed_at"])
+
+    def test_a_declared_capture_gap_makes_the_model_abstain(self):
+        evs = [e for e in self.w.events if e["session_id"] == "s1-1-5"]
+        gap = {"sensor_id": "s1", "from": evs[0]["received_at"], "to": evs[0]["received_at"]}
+        self.assertEqual(self.rows(spec(gaps=[gap]))["s1-1-5"]["abstain"], "hueco de captura")
+        self.assertEqual(self.rows()["s1-1-5"]["abstain"], "")
+
+    def test_a_session_without_a_declared_class_is_not_used_and_a_mixed_one_counts_as_synthetic(self):
+        for e in self.w.events:
+            if e["session_id"] == "s1-0-0":
+                e.pop("class")
+            if e["session_id"] == "s1-0-2" and e["kind"] == "auth.result":
+                e["class"] = "sintetico"
+        built = dataset.build(spec(), self.w.events, self.w.labels, TODAY)
+        rows = {r["session_id"]: r for r in built["rows"]}
+        self.assertNotIn("s1-0-0", rows)
+        self.assertEqual((built["counts"]["class_unknown"], rows["s1-0-2"]["class"]), (1, "sintetico"))
+
+    def test_labels_keep_their_source_time_and_reason_and_a_review_that_saw_the_score_does_not_count(self):
+        lab = next(x for x in self.w.labels if x["session_id"] == "s1-1-5")
+        lab.update(reason="ráfaga de credenciales", guide_version="g2")
+        r = self.rows()["s1-1-5"]
+        self.assertEqual((r["label_source"], r["label_reason"], r["label_version"]),
+                         ("acuerdo", "ráfaga de credenciales", "g2"))
+        self.assertTrue(r["label_at"])
+        lab["reviews"][0]["saw_score"] = True
+        self.assertEqual(self.rows()["s1-1-5"]["label"], "desconocida")
+
+    def test_a_campaign_declared_on_unlabelled_events_also_counts(self):
+        self.w = World()
+        self.w.labels = [x for x in self.w.labels if x["session_id"] not in ("s1-2-5", "s1-50-5")]
+        for e in self.w.events:
+            if e["session_id"] in ("s1-2-5", "s1-50-5"):
+                e["campaign"] = "botnet-y"
+        with self.assertRaisesRegex(dataset.LeakageError, "campaign_across_splits:botnet-y"):
+            dataset.build(spec(), self.w.events, self.w.labels, TODAY)
+
+    def test_malformed_input_is_refused_with_its_reason(self):
+        bad = [dict(self.w.events[0], received_at=None)]
+        with self.assertRaisesRegex(dataset.DatasetError, "bad_time"):
+            dataset.build(spec(), bad, [], TODAY)
+        with self.assertRaisesRegex(dataset.DatasetError, "extra_feature"):
+            dataset.build(spec(extra_features={"rdp_attempts": {"s1-0-0": 3}}), self.w.events, self.w.labels, TODAY)
+
+
 def key_pair():
     k = Ed25519PrivateKey.generate()
     return k, k.public_key()
@@ -195,13 +258,19 @@ class SnapshotTest(unittest.TestCase):
             dataset.verify(out, pub, TODAY)
 
 
-MANIFEST = {"k": 2, "tenant_id": "t1", "parquet_sha256": "a" * 64, "uses": ["entrenamiento_cliente"]}
-CONFIG = {"seed": 7, "cost_limit_min_per_case": 30}
+PRE = spec()["preregistered"]
+MANIFEST = {"k": 2, "tenant_id": "t1", "parquet_sha256": "a" * 64, "uses": ["entrenamiento_cliente"],
+            "purpose": "entrenamiento_cliente", "expires": "2027-06-30", "preregistered": PRE}
+ENV = {"python": "test"}
 
 
-def rows_of(world):
-    b = dataset.build(spec(), world.events, world.labels, TODAY)
+def rows_of(world, s=None):
+    b = dataset.build(s or spec(), world.events, world.labels, TODAY)
     return b["rows"], dict(MANIFEST, features=b["features"])
+
+
+def evaluate(manifest, rows, show=False):
+    return model.evaluate(manifest, rows, show, ENV)
 
 
 @unittest.skipIf(dataset is None, "sin cryptography")
@@ -209,7 +278,7 @@ class EvaluateTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.rows, cls.manifest = rows_of(World())
-        cls.verdict = model.evaluate(cls.manifest, cls.rows, CONFIG)
+        cls.verdict = evaluate(cls.manifest, cls.rows)
 
     def test_a_better_model_is_apt_with_a_positive_lower_bound_on_future_test_and_held_out_sensor(self):
         v = self.verdict
@@ -220,31 +289,44 @@ class EvaluateTest(unittest.TestCase):
             self.assertGreater(min(rep["lower_bound"].values()), 0)
             self.assertEqual(rep["positives_at_k"]["modelo"], 2.0)
             self.assertEqual(rep["positives_at_k"][model.RULE], 0.0)    # la aislada llega antes y la regla la sube
-            self.assertEqual(set(rep), {"shifts", "sessions", "labels", "abstentions", "coverage", "review_minutes",
-                                        "positives_at_k", "critical_recall", "minutes_per_confirmed", "lower_bound"})
+            self.assertEqual((rep["recall"]["modelo"], rep["false_negatives"]["modelo"]), (1.0, 0))
+            self.assertEqual(rep["label_sources"]["acuerdo"], rep["labels"]["positivo"] + rep["labels"]["negativo"])
+            self.assertEqual(set(rep), {"shifts", "sessions", "labels", "label_sources", "abstentions", "coverage",
+                                        "review_minutes", "positives_at_k", "recall", "critical_recall",
+                                        "false_negatives", "false_negative_cost_min", "minutes_per_confirmed",
+                                        "lower_bound"})
+        self.assertEqual((v["preregistered"], v["permission_expires"]), (PRE, "2027-06-30"))
         self.assertIn("no predice ataques", v["claims"]["prediction"])
 
-    def test_a_worse_model_is_not_promoted_and_the_rule_stays(self):
+    def test_a_worse_model_is_not_apt_and_the_rule_stays(self):
         rows, manifest = rows_of(World(worse=True))
-        v = model.evaluate(manifest, rows, CONFIG)
-        self.assertEqual((v["status"], v["keep"]), ("no_promover", "regla"))
+        v = evaluate(manifest, rows)
+        self.assertEqual((v["status"], v["keep"]), ("no_apto", "regla"))
         self.assertTrue(any("límite inferior" in r for r in v["reasons"]))
 
     def test_an_insufficient_sample_is_deferred_with_its_limits_and_the_rule_stays(self):
         rows, manifest = rows_of(World(shifts=45))
-        v = model.evaluate(manifest, rows, CONFIG)
+        v = evaluate(manifest, rows)
         self.assertEqual((v["status"], v["keep"]), ("aplazado", "regla"))
         self.assertTrue(any("turnos de 10" in r for r in v["reasons"]))
         self.assertIn("test", v["reports"])
 
-    def test_without_an_agreed_cost_or_with_a_higher_one_nothing_is_promoted(self):
-        for cfg in ({"seed": 7}, {"seed": 7, "cost_limit_min_per_case": 1}):
-            v = model.evaluate(self.manifest, self.rows, cfg)
-            self.assertEqual(v["status"], "no_promover")
-            self.assertTrue(any("coste" in r or "min por caso" in r for r in v["reasons"]))
+    def test_a_cost_above_the_preregistered_one_is_not_apt(self):
+        v = evaluate(dict(self.manifest, preregistered=dict(PRE, cost_limit_min_per_case=1)), self.rows)
+        self.assertEqual(v["status"], "no_apto")
+        self.assertTrue(all("min por caso" in r for r in v["reasons"]))
+        self.assertEqual(len(v["reasons"]), 2)                            # una por partición evaluada
+
+    def test_only_the_tenants_own_training_purpose_trains_a_model(self):
+        with self.assertRaisesRegex(model.ModelError, "purpose:investigacion"):
+            evaluate(dict(self.manifest, purpose="investigacion"), self.rows)
+
+    def test_the_interval_resamples_shifts_joined_by_a_campaign_as_one_block(self):
+        rows = [{"shift": f"s{i}", "campaign": c} for i, c in enumerate(["a", "b", "a", "c"])]
+        self.assertEqual(sorted(map(sorted, model.blocks(rows))), [[0, 2], [1], [3]])
 
     def test_calibration_is_reported_only_when_probabilities_are_shown(self):
-        v = model.evaluate(self.manifest, self.rows, dict(CONFIG, show_probabilities=True))
+        v = evaluate(self.manifest, self.rows, show=True)
         self.assertGreater(v["reports"]["test"]["calibration"]["n"], 0)
         self.assertNotIn("calibration", self.verdict["reports"]["test"])
 
@@ -256,12 +338,23 @@ class EvaluateTest(unittest.TestCase):
             model.load_model(m)
         with self.assertRaisesRegex(model.ModelError, "model_format"):
             model.load_model(dict(m, kind="pickle"))
+        env = model.environment({"commit": "abc"})
+        self.assertTrue({"cpus", "packages", "requirements_sha256", "image", "commit"} <= set(env))
+
+    def test_the_verdict_is_signed_and_an_altered_one_is_refused(self):
+        k, pub = key_pair()
+        signed = model.sign_verdict(self.verdict, k)
+        self.assertEqual(model.open_verdict(signed, pub)["status"], "apto")
+        forged = dict(signed, document=signed["document"].replace('"no_apto"', '"x"').replace('"aplazado"', '"apto"'))
+        with self.assertRaisesRegex(model.ModelError, "bad_verdict_signature"):
+            model.open_verdict(dict(forged, document=forged["document"] + " "), pub)
+        with self.assertRaisesRegex(model.ModelError, "bad_verdict_signature"):
+            model.open_verdict(signed, key_pair()[1])
 
 
-def window(at="2027-02-01", reviewed=True, model_pos=2, rule_pos=1, **over):
+def shift(at="2027-02-01", reviewed=True, model_pos=2, rule_pos=1, **over):
     w = {"at": at + "T08:00:00Z", "reviewed": reviewed, "model_pos": model_pos, "rule_pos": rule_pos,
-         "permission_expires": "2027-06-30", "schema_version": 1, "expected_schema": 1, "drift": 0.1,
-         "drift_limit": 0.3, "cost": 10, "cost_limit": 30}
+         "schema_version": 1, "expected_schema": 1, "drift": 0.1, "drift_limit": 0.3, "cost": 10, "cost_limit": 30}
     w.update(over)
     return w
 
@@ -274,55 +367,63 @@ class AliasTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         rows, manifest = rows_of(World())
-        cls.verdict = model.evaluate(manifest, rows, CONFIG)
+        cls.verdict = evaluate(manifest, rows)
         worse_rows, worse_manifest = rows_of(World(worse=True))
-        cls.worse = model.evaluate(dict(worse_manifest, parquet_sha256="b" * 64), worse_rows, CONFIG)
+        cls.worse = evaluate(dict(worse_manifest, parquet_sha256="b" * 64), worse_rows)
 
-    def shadowed(self):
-        return model.shadow(model.new_alias("t1"), copy.deepcopy(self.verdict))
+    def shadowed(self, verdict=None):
+        v = copy.deepcopy(verdict or self.verdict)
+        return model.shadow(model.register(model.new_alias("t1"), v["dataset"], "t1"), v)
 
     def test_an_apt_model_goes_to_shadow_and_a_worse_one_leaves_the_rule(self):
         a = self.shadowed()
         self.assertEqual((a["active"], a["shadow"]), ("regla", self.verdict["model"]["id"]))
-        b = model.shadow(model.new_alias("t1"), copy.deepcopy(self.worse))
+        b = self.shadowed(self.worse)
         self.assertEqual((b["active"], b["shadow"]), ("regla", None))
 
     def test_the_frozen_test_is_evaluated_only_once(self):
+        a = model.register(model.new_alias("t1"), "a" * 64, "t1")
+        with self.assertRaisesRegex(model.ModelError, "test_already_used"):
+            model.register(a, "a" * 64, "t1")
+        with self.assertRaisesRegex(model.ModelError, "evaluation_not_registered"):
+            model.shadow(model.new_alias("t1"), copy.deepcopy(self.verdict))
         a = self.shadowed()
         with self.assertRaisesRegex(model.ModelError, "test_already_used"):
             model.shadow(a, copy.deepcopy(self.verdict))
+        with self.assertRaisesRegex(model.ModelError, "other_tenant"):
+            model.register(model.new_alias("t2"), "c" * 64, "t1")
 
-    def test_only_a_person_activates_after_reviewed_shadow_windows(self):
+    def test_only_a_person_activates_after_reviewed_shadow_shifts(self):
         a, mid = self.shadowed(), self.verdict["model"]["id"]
-        with self.assertRaisesRegex(model.ModelError, "shadow_windows_insufficient"):
+        with self.assertRaisesRegex(model.ModelError, "shadow_shifts_insufficient"):
             model.approve(a, mid, APPROVAL)
-        model.watch(a, window("2027-02-01"))
-        model.watch(a, window("2027-02-02"))
+        model.watch(a, shift("2027-02-01"))
+        model.watch(a, shift("2027-02-02"))
         with self.assertRaisesRegex(model.ModelError, "approval_incomplete"):
             model.approve(a, mid, {"by": "SOC"})
         self.assertEqual(model.approve(a, mid, APPROVAL)["active"], mid)
 
     def active(self):
         a, mid = self.shadowed(), self.verdict["model"]["id"]
-        model.watch(a, window("2027-02-01"))
-        model.watch(a, window("2027-02-02"))
+        model.watch(a, shift("2027-02-01"))
+        model.watch(a, shift("2027-02-02"))
         return model.approve(a, mid, APPROVAL)
 
-    def test_expired_permission_schema_change_drift_cost_or_two_reviewed_windows_below_the_rule_return_to_it(self):
-        cases = [window(permission_expires="2027-02-03", at="2027-02-03"), window(schema_version=2),
-                 window(drift=0.5), window(cost=45)]
+    def test_expired_permission_schema_change_drift_cost_or_two_reviewed_shifts_below_the_rule_return_to_it(self):
+        cases = [shift(at="2027-06-30"), shift(schema_version=2), shift(drift=0.5), shift(cost=45)]
         for w in cases:
             a = model.watch(self.active(), w)
             self.assertEqual((a["active"], a["shadow"]), ("regla", None), w)
             self.assertIn("revocar la descarga del modelo", a["log"][-1]["pending"])
         a = self.active()
-        model.watch(a, window(model_pos=0, rule_pos=1))
-        self.assertNotEqual(a["active"], "regla")                     # una sola ventana no basta
-        model.watch(a, window(model_pos=0, rule_pos=1, reviewed=False))
-        self.assertNotEqual(a["active"], "regla")                     # una sin revisar no cuenta
-        model.watch(a, window(model_pos=0, rule_pos=1))
+        model.watch(a, shift(model_pos=0, rule_pos=1))
+        self.assertNotEqual(a["active"], "regla")                     # uno solo no basta
+        model.watch(a, shift(model_pos=0, rule_pos=1, reviewed=False))
+        model.watch(a, shift(model_pos=3, rule_pos=1))
+        self.assertNotEqual(a["active"], "regla")                     # uno sin revisar no cuenta
+        model.watch(a, shift(model_pos=0, rule_pos=1))                # el segundo, aunque no seguido
         self.assertEqual(a["active"], "regla")
-        self.assertIn("dos ventanas revisadas", a["log"][-1]["causes"][0])
+        self.assertIn("2 turnos revisados", a["log"][-1]["causes"][0])
 
     def test_distributing_weights_needs_the_use_an_approved_format_a_memorization_review_and_specific_rights(self):
         self.assertEqual(model.can_distribute_weights(MANIFEST, {}),
@@ -349,22 +450,33 @@ class CommandLineTest(unittest.TestCase):
         (d / "spec.json").write_text(json.dumps(s))
         (d / "ev.jsonl").write_text("\n".join(json.dumps(e) for e in w.events))
         (d / "lab.jsonl").write_text("\n".join(json.dumps(x) for x in w.labels))
-        (d / "cfg.json").write_text(json.dumps(CONFIG))
         (d / "alias.json").write_text(json.dumps(model.new_alias("t1")))
         built = self.run_cli("dataset.py", "build", *(str(d / f) for f in ("spec.json", "ev.jsonl", "lab.jsonl")),
                              "--key", str(d / "k.pem"), "--out", str(d / "snap"))
         self.assertEqual(built.returncode, 0, built.stderr)
-        ev = self.run_cli("model.py", "evaluate", str(d / "snap"), "--pub", str(d / "pub.pem"), "--config",
-                          str(d / "cfg.json"), "--out", str(d / "verdict.json"))
+        evaluate_args = ("evaluate", str(d / "snap"), str(d / "alias.json"), "--pub", str(d / "pub.pem"),
+                         "--key", str(d / "k.pem"), "--out", str(d / "verdict.json"))
+        ev = self.run_cli("model.py", *evaluate_args)
         self.assertEqual((ev.returncode, json.loads(ev.stdout)["status"]), (0, "apto"), ev.stderr)
         card = (d / "verdict.md").read_text()
-        self.assertIn("veredicto: **apto**", card)
+        self.assertIn("Veredicto: **apto**", card)
         self.assertIn("no predice ataques", card)
-        self.assertIn('"commit"', json.dumps(json.loads((d / "verdict.json").read_text())["model"]["environment"]))
-        sh = self.run_cli("model.py", "shadow", str(d / "alias.json"), str(d / "verdict.json"))
-        self.assertEqual(json.loads(sh.stdout)["active"], "regla")
-        again = self.run_cli("model.py", "shadow", str(d / "alias.json"), str(d / "verdict.json"))
+        doc = json.loads(json.loads((d / "verdict.json").read_text())["document"])
+        self.assertIn("commit", doc["model"]["environment"])
+        again = self.run_cli("model.py", *evaluate_args)
         self.assertEqual((again.returncode, again.stderr.strip()), (2, "rechazado: test_already_used"))
+        shadow = ("shadow", str(d / "alias.json"), str(d / "verdict.json"), "--pub", str(d / "pub.pem"))
+        sh = self.run_cli("model.py", *shadow)
+        self.assertEqual(json.loads(sh.stdout)["active"], "regla", sh.stderr)
+        self.assertEqual(self.run_cli("model.py", *shadow).stderr.strip(), "rechazado: test_already_used")
+        (d / "turno.json").write_text(json.dumps({"at": 5, "reviewed": True}))
+        bad = self.run_cli("model.py", "watch", str(d / "alias.json"), str(d / "turno.json"))
+        self.assertEqual((bad.returncode, bad.stderr.strip()), (2, "rechazado: shift_at"))
+        (d / "ev2.jsonl").write_text(json.dumps({"session_id": "x", "tenant_id": "t1", "kind": "auth.result"}))
+        broken = self.run_cli("dataset.py", "build", str(d / "spec.json"), str(d / "ev2.jsonl"), str(d / "lab.jsonl"),
+                              "--key", str(d / "k.pem"), "--out", str(d / "snap3"))
+        self.assertEqual(broken.returncode, 2)
+        self.assertTrue(broken.stderr.startswith("rechazado: "), broken.stderr)
         (d / "spec.json").write_text(json.dumps(spec(purpose="redistribucion_dataset")))
         no = self.run_cli("dataset.py", "build", *(str(d / f) for f in ("spec.json", "ev.jsonl", "lab.jsonl")),
                           "--key", str(d / "k.pem"), "--out", str(d / "snap2"))
