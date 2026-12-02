@@ -12,7 +12,7 @@ PASS_OK="${PASS_OK:-root}"                       # debe existir en cowrie/userdb
 USER_BAD="${USER_BAD:-smoketest}"
 PASS_BAD="${PASS_BAD:-contrasena-incorrecta-smoke}"
 WGET_URL="${WGET_URL:-http://smoke-test.invalid/payload.sh}"   # .invalid (RFC 2606): nunca resuelve
-BUSYBOX_IMAGE="${BUSYBOX_IMAGE:-busybox:1.36}"
+BUSYBOX_IMAGE="${BUSYBOX_IMAGE:-busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662}"
 LOG_PATH="/logs/cowrie/cowrie.json"
 WAIT_SECS="${WAIT_SECS:-30}"
 

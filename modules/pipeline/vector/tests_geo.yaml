@@ -19,7 +19,7 @@ tests:
               assert!(is_float(.geo.location.lat))
               assert!(is_float(.geo.location.lon))
               assert_eq!(.attack_type, "other")
-              assert_eq!(.rule.version, "1.2.0")
+              assert_eq!(.rule.version, "1.3.0")
 
   - name: geo_ip_privada_no_lleva_geo
     inputs:

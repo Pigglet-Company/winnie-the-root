@@ -39,7 +39,30 @@ acabar indexadas, ignoradas o inválidas. Cada evento indexado lleva `ingest.run
 (`http://pl-vector:9598/metrics`, sin puerto en el host) y `tools/accounting.py` los convierte en
 una tabla por fuente o los compara con un manifiesto (`check`): cualquier diferencia, aunque sea de
 una línea, es un fallo. Si OpenSearch rechaza eventos, Vector solo los cuenta en global y la
-herramienta declara desconocida la pérdida de cada fuente.
+herramienta declara desconocida la pérdida de cada fuente. Lo que el productor no llegó a escribir
+(señuelo web: cola llena, error de disco) no pasa por Vector: el señuelo lo declara en
+`web.loss.jsonl` y `check --producer-losses <ruta>/web.loss.jsonl` lo cuenta como diferencia de esa
+fuente; tras una parada no limpia del productor, o si el registro no está en esa ruta, la pérdida es
+de magnitud desconocida.
+
+### Identidad de cada ocurrencia
+`event_id` (y el `_id` en OpenSearch) identifica la ocurrencia, no el texto: se deriva del productor,
+la ejecución, la posición de la línea en su fichero y el hash del contenido, que se guarda aparte en
+`ingest.raw_sha256`. Releer la misma posición (reinicio, checkpoints perdidos, rotación) sobrescribe
+el mismo documento; dos líneas idénticas en posiciones distintas son dos eventos. Lo comprueba
+`tests/occurrence_identity.sh`. `ingest.adapter` dice qué versión del adaptador escribió cada documento
+e `ingest.provenance` su clase de procedencia (`synthetic` o `live`).
+
+Cada perfil y versión del adaptador escribe en sus propios índices
+(`honeypot-events-<perfil>-legacy2-AAAA.MM.DD`); los paneles leen el alias `honeypot-events`, que
+también incluye los índices anteriores (`honeypot-events-AAAA.MM.DD`, lector N−1). Para volver a la
+versión anterior se sacan del alias los índices de la nueva, sin borrar nada:
+```bash
+POST /_aliases {"actions":[{"remove":{"index":"honeypot-events-*-legacy2-*","alias":"honeypot-events"}}]}
+```
+y se despliega la configuración de Vector anterior. `add` con el mismo patrón la restaura. Los
+índices que se creen después vuelven a entrar en el alias por la plantilla. `e2e_check.sh` (paso 9)
+ensaya la reversión y la restauración.
 Abre <http://localhost:5601/app/dashboards#/view/hp-dashboard> (rango de tiempo: últimos 30 días).
 
 ## 2. Modo con logs reales (A y B escribiendo en sus volúmenes)
@@ -71,7 +94,8 @@ DB-IP publica una edición al mes: vuelve a ejecutar el script para actualizarla
 ## 5. Dashboards
 `dashboards/honeypot.ndjson` se genera con `python3 tools/build_dashboards.py`. Contiene: eventos totales,
 serie por hora y por día, top `attack_type`, técnicas y tácticas MITRE, top IPs, mapa, países, usuarios,
-contraseñas, comandos, paths y payloads web, tabla de sesiones y búsqueda guardada de detalle (drill-down:
+contraseñas, comandos, paths y payloads web (los de contraseñas, comandos y payloads separan cada
+valor por clase de procedencia, `synthetic` o `live`), tabla de sesiones y búsqueda guardada de detalle (drill-down:
 clic en un valor → filtro). Filtros: selector de fechas, y controles de servicio, honeypot, tipo de ataque e IP.
 Si algún panel pide campos, refresca el index pattern (Dashboards Management → Index patterns).
 
@@ -84,14 +108,17 @@ nuevo `else if match(...)` con su `attack_type`, y su par técnica/táctica en l
 docker compose restart pl-vector
 ```
 Los eventos ya indexados no se reclasifican (borra el índice y reinicia con `docker compose down -v` si necesitas
-reprocesar; el `_id` determinista evita duplicados al releer).
+reprocesar; el `_id` por ocurrencia evita duplicados al releer).
 
 ## 7. Exportar datos para el informe
 ```bash
 python3 tools/export_events.py --format csv --since 7d --out export-7d.csv
 python3 tools/export_events.py --format ndjson --query 'attack_type:sqli' --out export-sqli.ndjson
 ```
-También: en cualquier tabla de Dashboards, *Inspect → Download CSV*.
+Solo salen los campos autorizados, también en NDJSON: nunca las contraseñas probadas; cada fila dice
+su clase de procedencia (`ingest.provenance`) y, en CSV, comandos y payloads salen como texto inerte
+([runbook](../../RUN.md#export-para-el-informe)). *Inspect → Download CSV* en Dashboards no
+aplica ese filtro: no lo uses para el informe.
 
 ## Verificación rápida
 ```bash

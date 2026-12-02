@@ -1,0 +1,9 @@
+# Colector del piloto IT (H01). El listener y el agente sólo usan la biblioteca estándar.
+# Cierre de dependencias fijado (H04b): el SBOM y las decisiones de licencia (it/licenses.json) son de
+# estas versiones exactas; `it/release.py build` rechaza un componente sin fijar.
+psycopg[binary]==3.3.9
+psycopg-binary==3.3.9
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.12
+typing-extensions==4.16.0; python_version < "3.13"

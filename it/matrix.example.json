@@ -1,0 +1,14 @@
+{
+  "tenant": "T1",
+  "sensor": "S1",
+  "vnic": "vnet7",
+  "addresses": ["10.20.0.5", "fd20::5"],
+  "decoy": [{"proto": "tcp", "port": 8443}],
+  "decoy_sources": ["10.0.0.0/8", "fd00::/8"],
+  "outbound": [
+    {"name": "buzón", "address": "10.30.0.10", "proto": "tcp", "port": 9443},
+    {"name": "buzón", "address": "fd30::10", "proto": "tcp", "port": 9443}
+  ],
+  "management": [{"address": "10.30.0.20", "proto": "tcp", "port": 22}],
+  "peers": ["10.20.0.6"]
+}

@@ -3,7 +3,8 @@
 Orden de trabajo por petición:
   1. Determina la IP de origen (socket; X-Forwarded-For solo si TRUST_PROXY=true).
   2. Rate limit por IP  -> 429.
-  3. Límite de tamaño de body (Content-Length y bytes reales) -> 413; timeout de lectura -> 408.
+  3. Límite de tamaño de body (Content-Length y bytes reales) -> 413; timeout por trozo o plazo
+     absoluto de lectura del body -> 408.
   4. Reenvía la petición a la app (con timeout total) y captura el status de la respuesta.
   5. Fuerza las cabeceras Server / X-Powered-By "creíbles".
   6. En `finally` escribe SIEMPRE el evento (aunque haya error, timeout o cancelación).
@@ -131,6 +132,13 @@ class HoneypotMiddleware:
                 {"type": "http.response.body", "body": b"" if method == "HEAD" else page}
             )
 
+        def cut_upload(disposition: str, reason: str) -> None:
+            """Una subida cortada antes de leer el body entero sigue siendo una subida, con su estado."""
+            if path in UPLOAD_PATHS and method == "POST":
+                extras["event_type"] = "file_upload"
+                extras["file"] = {"name": None, "sha256": None, "size": None, "url": None,
+                                  "disposition": disposition, "reason": reason}
+
         try:
             # --- 2. rate limit -------------------------------------------------------------
             if not self.limiter.allow(src_ip or "unknown"):
@@ -141,23 +149,33 @@ class HoneypotMiddleware:
             limit = s.upload_body_limit if path in UPLOAD_PATHS else s.max_body_bytes
             declared = headers.get("content-length", "")
             if declared.isdigit() and int(declared) > limit:
+                cut_upload("rejected", "body_limit")
                 await early_error(413)
                 return
 
             chunks: list[bytes] = []
             total = 0
             more = True
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + s.body_read_deadline_s  # plazo absoluto: un goteo lento no lo alarga
             while more:
+                left = deadline - loop.time()
                 try:
-                    message = await asyncio.wait_for(receive(), timeout=s.body_read_timeout_s)
+                    if left <= 0:
+                        raise asyncio.TimeoutError
+                    message = await asyncio.wait_for(receive(), timeout=min(s.body_read_timeout_s, left))
                 except asyncio.TimeoutError:
+                    # Motivo: el cliente calló (timeout por trozo) o agotó el plazo absoluto.
+                    cut_upload("expired", "read_deadline" if left <= s.body_read_timeout_s else "read_timeout")
                     await early_error(408)
                     return
                 if message["type"] == "http.disconnect":
+                    cut_upload("expired", "disconnect")  # el cliente se fue sin terminar el body
                     return
                 chunk = message.get("body", b"")
                 total += len(chunk)
                 if total > limit:
+                    cut_upload("rejected", "body_limit")
                     await early_error(413)
                     return
                 chunks.append(chunk)

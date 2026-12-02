@@ -66,6 +66,47 @@ class AccountingTest(unittest.TestCase):
         self.assertIn("sink opensearch: rechazados=5 errores=0", acc.check(self.manifest, t, None))
         self.assertIn("DESCONOCIDA", acc.render(t, self.manifest, None))
 
+    def ledger(self, *records):
+        with tempfile.NamedTemporaryFile("w", suffix=".loss.jsonl", delete=False) as f:
+            f.write("".join(json.dumps(r) + "\n" for r in records))
+        self.addCleanup(Path(f.name).unlink)
+        return Path(f.name)
+
+    def test_producer_declared_loss_is_counted_for_its_source(self):
+        # Dos vidas del proceso: cada alerta es acumulada dentro de su vida; se suman las últimas.
+        start, stop = {"lifecycle": "start", "source": "web.jsonl"}, {"lifecycle": "stop", "source": "web.jsonl"}
+        sat = {"alert": "saturation", "reason": "queue_full", "source": "web.jsonl", "magnitude": "exact"}
+        led = self.ledger(start, {**sat, "lost": 3}, {**sat, "lost": 10}, stop,
+                          start, {**sat, "lost": 2},
+                          {**sat, "reason": "write_error", "alert": "write_error", "lost": 1}, stop)
+        t = acc.table(acc.load_metrics(str(FIXTURE)))
+        losses = acc.producer_losses(led)
+        self.assertEqual(losses, {"web": {"lost": 13, "unknown": False}})
+        self.assertEqual(acc.check(self.manifest, t, self.indexed, losses),
+                         ["web: el productor declaró 13 eventos perdidos"])
+
+    def test_two_ledgers_of_the_same_source_add_up(self):
+        # p. ej. dos réplicas o un registro rotado: ninguna pérdida declarada pisa a otra.
+        start = {"lifecycle": "start", "source": "web.jsonl"}
+        sat = {"alert": "saturation", "reason": "queue_full", "source": "web.jsonl", "magnitude": "exact"}
+        a, b = self.ledger(start, {**sat, "lost": 4}), self.ledger(start, {**sat, "lost": 5})
+        self.assertEqual(acc.producer_losses(a, b), {"web": {"lost": 9, "unknown": False}})
+
+    def test_missing_ledger_makes_its_source_loss_unknown(self):
+        # El señuelo lo crea al arrancar: si no está, la ruta es otra o el registro se perdió.
+        missing = Path(tempfile.gettempdir()) / "no-existe-winnie" / "web.loss.jsonl"
+        self.assertEqual(acc.producer_losses(missing), {"web": {"lost": 0, "unknown": True}})
+
+    def test_unclean_producer_stop_makes_its_loss_unknown(self):
+        led = self.ledger({"lifecycle": "start", "source": "web.jsonl"},
+                          {"alert": "unclean_stop", "source": "web.jsonl", "magnitude": "unknown", "lost": None},
+                          {"lifecycle": "start", "source": "web.jsonl"}, {"lifecycle": "stop", "source": "web.jsonl"})
+        losses = acc.producer_losses(led)
+        self.assertEqual(losses, {"web": {"lost": 0, "unknown": True}})
+        t = acc.table(acc.load_metrics(str(FIXTURE)))
+        self.assertEqual(acc.check(self.manifest, t, self.indexed, losses),
+                         ["web: pérdida en el productor de magnitud DESCONOCIDA (parada no limpia)"])
+
     def test_v1_manifest_is_rejected(self):
         t = acc.table(acc.load_metrics(str(FIXTURE)))
         self.assertEqual(len(acc.check({"expected_indexed": 6001}, t, None)), 1)

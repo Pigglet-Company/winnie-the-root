@@ -1,6 +1,6 @@
 # OpenCanary (FTP/MySQL/Redis señuelo). No hay imagen oficial sin root, así que se construye aquí.
 # Python 3.11 por compatibilidad de dependencias de OpenCanary (ver NOTAS_CONTRATO.md).
-FROM python:3.11.11-slim-bookworm AS build
+FROM python:3.11.11-slim-bookworm@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5 AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential libpcap-dev libssl-dev libffi-dev \
  && rm -rf /var/lib/apt/lists/*
@@ -8,7 +8,7 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 RUN pip install --no-cache-dir "setuptools<81" wheel "opencanary==0.9.4"
 
-FROM python:3.11.11-slim-bookworm
+FROM python:3.11.11-slim-bookworm@sha256:081075da77b2b55c23c088251026fb69a7b2bf92471e491ff5fd75c192fd38e5
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libpcap0.8 \
  && rm -rf /var/lib/apt/lists/* \

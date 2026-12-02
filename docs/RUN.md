@@ -76,6 +76,82 @@ crea así `init.sh`); si se crearon con una versión anterior, te dice cómo bor
 anterior `honeylogs`: si vienes de esa versión, migra con `./scripts/migrate_honeylogs.sh`
 ([contención del laboratorio](lab-containment.md#migración-desde-honeylogs)).
 
+## Release académica
+
+La release del TFM es una revisión de git (`git rev-parse HEAD`) más las imágenes que arranca. Toda
+imagen de terceros (Compose y scripts de operación) y toda imagen base de los Dockerfiles va fijada
+por digest (`imagen:versión@sha256:…`): la misma revisión arranca los mismos bytes en otra máquina.
+`hp-web` y `ssh-honeypot/opencanary` se construyen aquí desde esas bases fijadas.
+`tests/test_release.py` falla si alguna referencia pierde su digest. Para actualizar una imagen,
+cambia versión y digest juntos y anota el motivo en el commit.
+
+## Aceptación por un segundo operador
+
+Para que otra persona reproduzca el TFM en su máquina, sin ayuda del autor:
+
+1. Usa una máquina o VM **desechable**: el guion cambia iptables con `sudo` y al final borra los datos
+   de Winnie (`down.sh full --purge`). Necesita Docker con Compose, `ssh`, `curl`, `python3`, `ss`
+   y `sudo`.
+2. Clona la revisión de la release y apunta su SHA: `git rev-parse HEAD`.
+3. Ejecuta, con tu nombre:
+   ```bash
+   WINNIE_DISPOSABLE_HOST=1 WINNIE_OPERATOR="Nombre Apellido" ./tests/tfm_acceptance.sh --record registro.md
+   ```
+   Tarda unos 12 minutos. Arranca primero `synthetic` (cuadra con su manifiesto y solo hay datos
+   sintéticos) y lo borra. Luego arranca `full` con contención y, por cada servicio (SSH, Telnet, FTP, MySQL,
+   Redis, HTTP), deja una interacción ficticia con una marca única de la ejecución. Sigue una sesión
+   desde su fuente hasta el export. Para el pipeline y luego un señuelo para ver silencio,
+   hueco y reanudación. Después para, rearranca y limpia. Con `--shots capturas/` guarda además
+   capturas del dashboard sintético y de la web señuelo (necesita Chrome o Chromium).
+4. Rellena [el acta](../acceptance/W06/acta-segundo-operador.md) con el registro adjunto y fírmala.
+   Si algún paso sale `FALLO`, el acta lo dice tal cual: el cierre del TFM queda abierto.
+
+## Permisos efectivos y retención local
+
+| Qué | Quién lo lee / escribe | Retención local |
+|---|---|---|
+| Logs nativos de los señuelos (`honeylogs-<fuente>`) | Escribe solo su productor (UID propio, modo `2750`); Vector lee en solo lectura | Hasta `down.sh … --purge` |
+| Capturas como evidencia (contraseñas, TTY, descargas, subidas) | Solo el productor; `scripts/evidence.py` las lee montadas en solo lectura | 90 días (`EVIDENCE_TTL_DAYS`); `evidence.py retention --apply` borra y registra cada borrado; un bloqueo por caso (`holds.txt`) lo impide |
+| Eventos indexados (OpenSearch) | Red interna del pipeline; Dashboards solo en 127.0.0.1:5601 | 30 días por índice (`RETENTION_DAYS`, política ISM) |
+| Export para el informe | Quien lo ejecuta, en el fichero que elija | Lo decide quien lo recibe; no contiene contraseñas |
+
+Detalle de UIDs, montajes, cuotas y salida a red: [contención del laboratorio](lab-containment.md).
+El diseño propone plazos más cortos para datos reales (7 días caso técnico, 30 operación, 90
+custodia; diseño V2, «Custodia y privacidad»); sin aprobación del responsable se opera solo con
+sintéticos.
+
+## Export para el informe
+
+```bash
+python3 modules/pipeline/tools/export_events.py --format csv --since 7d --out export-7d.csv
+```
+Sale solo la lista de campos autorizados (`COLUMNS` en el script), también en NDJSON. Usuario y contraseña
+probados no salen nunca (diseño: sólo en evidence/1). Cada fila lleva `ingest.provenance` (`synthetic` o `live`) y
+`ingest.run_id`. En CSV, un comando o payload que empiece por `= + - @` lleva delante un apóstrofo
+para que la hoja de cálculo lo trate como texto. En Dashboards, los paneles de contraseñas, comandos
+y payloads separan cada valor por clase de procedencia: un dato sintético se ve marcado como `synthetic`.
+
+## Latido y visibilidad
+
+El healthcheck de cada señuelo deja un latido cada 10 s desde 127.0.0.1: una conexión en Cowrie, un
+`PING` Redis en OpenCanary y un `GET /` en la web. Las reglas lo marcan `rule.id` `*.sensor_health`;
+los recuentos y series de eventos del dashboard lo dejan fuera y el panel «Latido de los señuelos» lo
+muestra por señuelo. Un tramo vacío en ese panel es un hueco de visibilidad, no «cero ataques».
+
+```bash
+python3 modules/pipeline/tools/visibility.py --since 2h
+```
+Dice, por señuelo, uno de estos estados:
+
+| Estado | Qué significa |
+|---|---|
+| `activo` | Llegan latidos y eventos |
+| `cero_eventos` | Llegan latidos, pero ningún evento: el señuelo escucha y nadie lo ha tocado |
+| `silencio` | Tres o más periodos de 10 s seguidos sin latido hasta ahora. Indica la causa: señuelo parado, o señuelo en marcha y pipeline sin entregar |
+| `nunca_visto` | La fuente no tiene ni un documento indexado |
+
+Debajo lista cada hueco cerrado: último latido antes del corte y periodo en que se reanudó.
+
 ## Avisos importantes
 
 - **No lo expongas a Internet tal cual.** El perfil `prod` usa certificados de demo y `admin` para

@@ -5,6 +5,7 @@
 #   3) sin campos obligatorios vacíos        4) MITRE coherente con attack_type
 #   5) event_id con formato UUID             6) variedad de ataques/honeypots
 #   7) cola de errores con las líneas corruptas   8) alias e index template
+#   9) índice por perfil y adaptador; reversión por alias de lectura
 # Uso: tests/e2e_check.sh                 (última ejecución de ./scripts/up.sh synthetic)
 #      SAMPLES=<dir> tests/e2e_check.sh   (otro lote con su manifest.json, p. ej. sample-logs)
 set -uo pipefail
@@ -98,6 +99,21 @@ if [ "${DL:-0}" -ge "$CORRUPT" ]; then ok "cola de errores=${DL}"; else fail "co
 echo "8) Alias e index template"
 os GET /_alias/honeypot-events | grep -q 'honeypot-events-' && ok "alias honeypot-events -> índices diarios" || fail "alias honeypot-events ausente"
 os GET /_index_template/honeypot-events | grep -q '"geo_point"' && ok "index template con geo_point" || fail "index template ausente"
+
+echo "9) Índices por perfil y adaptador; reversión por alias de lectura sin mezclar datos"
+PROFILE="$(jget profile 2>/dev/null || echo synthetic)"
+W="honeypot-events-${PROFILE}-legacy2-*"
+N=$(os POST "/${W}/_count" "$(q '')" | num)
+[ "${N:-x}" = "$TOTAL" ] && ok "los ${TOTAL} eventos de la ejecución están en ${W}" || fail "${N:-?} de ${TOTAL} en ${W}"
+restore_alias() { os POST /_aliases "{\"actions\":[{\"add\":{\"index\":\"${W}\",\"alias\":\"honeypot-events\"}}]}" >/dev/null; }
+trap 'restore_alias; rm -f "$METRICS"' EXIT
+os POST /_aliases "{\"actions\":[{\"remove\":{\"index\":\"${W}\",\"alias\":\"honeypot-events\"}}]}" >/dev/null
+# Sin lector N-1 (entorno nuevo) el alias queda sin índices: eso también es «no ve nada».
+N=$(os POST "/honeypot-events/_count?ignore_unavailable=true&allow_no_indices=true" "$(q '')" | num)
+[ "${N:-x}" = "0" ] && ok "sin esos índices, el alias no ve nada de la ejecución (vuelta al lector N-1)" || fail "el alias aún ve ${N:-?} eventos"
+restore_alias; trap 'rm -f "$METRICS"' EXIT
+N=$(os POST /honeypot-events/_count "$(q '')" | num)
+[ "${N:-x}" = "$TOTAL" ] && ok "restaurado el alias: ${TOTAL} eventos" || fail "tras restaurar, ${N:-?} de ${TOTAL}"
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "RESULTADO: TODO OK"; exit 0; else echo "RESULTADO: ${FAILS} comprobaciones fallidas"; exit 1; fi

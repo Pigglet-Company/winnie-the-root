@@ -1,0 +1,61 @@
+{
+  "name": "banner",
+  "version": "0.1.0",
+  "abi": {
+    "min": 1,
+    "max": 1
+  },
+  "platform": {
+    "os": [
+      "linux"
+    ],
+    "python": [
+      3,
+      11
+    ]
+  },
+  "entrypoint": "banner.py",
+  "transport": "tcp",
+  "permissions": {
+    "kinds": [
+      "network.connection.start",
+      "network.connection.end"
+    ]
+  },
+  "limits": {
+    "memory_mb": 128,
+    "fds": 64
+  },
+  "catalogue": {
+    "label": "Banner TCP (saluda y espera)",
+    "fields": {
+      "enabled": {
+        "type": "bool",
+        "label": "Activo",
+        "default": false
+      },
+      "port": {
+        "type": "int",
+        "min": 1,
+        "max": 65535,
+        "label": "Puerto",
+        "default": 2121
+      },
+      "capture": {
+        "type": "enum",
+        "values": [
+          "it-minimo"
+        ],
+        "label": "Perfil de captura",
+        "default": "it-minimo"
+      },
+      "max_events_per_s": {
+        "type": "int",
+        "min": 1,
+        "max": 1000,
+        "label": "Cuota de eventos por segundo",
+        "default": 100
+      }
+    }
+  }
+}

@@ -1,0 +1,114 @@
+{
+  "about": "Decisión de licencia por componente distribuido (LIC-001). La clave es nombre==versión (el propio, `winnie-it`, sin versión): otra versión exige otra decisión. `status` es «pendiente» hasta que la persona que figura en `decides` la resuelve; entonces se anotan `decided_by` y `date` en un cambio revisado por PR, y la procedencia del bundle fija el commit que la contiene. Este fichero registra la decisión, no la firma: la aprobación de esa persona consta en la revisión del PR. Una release no sale con pendientes; una candidata sí y las declara en el SBOM. `embeds` lista las bibliotecas nativas que trae el wheel, cada una con su licencia declarada (NOASSERTION si no se ha comprobado).",
+  "components": {
+    "winnie-it": {
+      "origin": "propio",
+      "license": "NOASSERTION",
+      "distribution": "incluido en el bundle (código fuente Python)",
+      "status": "pendiente",
+      "decides": "titular del producto (cierre H05)"
+    },
+    "psycopg==3.3.9": {
+      "origin": "tercero",
+      "license": "LGPL-3.0-only",
+      "distribution": "instalado por el operador con pip y hashes; sólo lo usan colector y gestión",
+      "notices": "LGPL: el cliente debe poder sustituir la biblioteca; se usa sin modificar",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "psycopg-binary==3.3.9": {
+      "origin": "tercero",
+      "license": "LGPL-3.0-only",
+      "distribution": "instalado por el operador con pip y hashes; sólo lo usan colector y gestión",
+      "embeds": [
+        {
+          "name": "libpq",
+          "license": "PostgreSQL"
+        },
+        {
+          "name": "OpenSSL",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "MIT Kerberos",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "OpenLDAP",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "Cyrus SASL",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "keyutils",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "libxcrypt",
+          "license": "NOASSERTION"
+        },
+        {
+          "name": "com_err",
+          "license": "NOASSERTION"
+        }
+      ],
+      "notices": "las bibliotecas nativas incluidas en el wheel tienen licencias propias; constan en el SBOM como paquetes contenidos y su decisión va con la del wheel",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "cryptography==50.0.2": {
+      "origin": "tercero",
+      "license": "Apache-2.0 OR BSD-3-Clause",
+      "distribution": "instalado por el operador con pip y hashes",
+      "embeds": [
+        {
+          "name": "OpenSSL",
+          "license": "Apache-2.0"
+        },
+        {
+          "name": "crates de Rust enlazados estáticamente",
+          "license": "NOASSERTION"
+        }
+      ],
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "cffi==2.1.1": {
+      "origin": "tercero",
+      "license": "MIT-0",
+      "distribution": "instalado por el operador con pip y hashes (dependencia de cryptography)",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "pycparser==3.12": {
+      "origin": "tercero",
+      "license": "BSD-3-Clause",
+      "distribution": "instalado por el operador con pip y hashes (dependencia de cffi)",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "typing-extensions==4.16.0": {
+      "origin": "tercero",
+      "license": "PSF-2.0",
+      "distribution": "instalado por el operador con pip y hashes; sólo con Python < 3.13 (dependencia de psycopg)",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    },
+    "python:3.12.8-slim-bookworm@sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0": {
+      "origin": "tercero",
+      "license": "NOASSERTION (Debian bookworm y CPython 3.12.8: PSF-2.0, GPL, LGPL y otras por paquete)",
+      "distribution": "sólo con --oci-base: imagen base del Containerfile dentro del bundle (oci/base.tar), para construir sin registro",
+      "notices": "redistribuir una imagen Debian obliga a ofrecer las fuentes de los paquetes GPL que contiene",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
+    }
+  },
+  "not_distributed": {
+    "dbip-city-lite": {
+      "license": "CC-BY-4.0",
+      "reason": "la base GeoIP es del laboratorio (W03) y se descarga en destino; el bundle IT no la incluye"
+    }
+  }
+}

@@ -1,6 +1,6 @@
-# Formato: usuario:x:contraseña    ('*' = comodín, '!clave' = denegar)
-# SOLO estas combinaciones débiles permiten entrar; cualquier otra falla
-# (genera cowrie.login.failed para el análisis de fuerza bruta).
+# Formato: usuario:x:clave    ("*" = cualquiera, "!clave" = denegar). SOLO ASCII: Cowrie lee el fichero
+# como ASCII y un acento rompe todos los logins. Solo estas combinaciones debiles permiten entrar;
+# cualquier otra falla (genera cowrie.login.failed para el analisis de fuerza bruta).
 root:x:root
 root:x:toor
 root:x:admin

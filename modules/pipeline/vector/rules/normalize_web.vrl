@@ -4,10 +4,11 @@
 # El módulo B ya escribe el esquema común; aquí solo se garantiza:
 #   - @timestamp ISO 8601 UTC con milisegundos
 #   - honeypot = "web", service = "http"
-#   - event_id con formato UUID (si falta, se deriva del hash de la línea)
+#   - event_id: el UUID del productor; si falta o no es un UUID, uno por ocurrencia
 #   - http.body truncado a 8 KB
 # =============================================================================
 raw_line = string!(.message)
+pos = .offset   # offset_key de la fuente; null si no lo hay (p. ej. pruebas unitarias)
 n = object!(parse_json!(raw_line))
 
 ts = parse_timestamp!(string!(n."@timestamp"), "%+")
@@ -18,10 +19,15 @@ ts = parse_timestamp!(string!(n."@timestamp"), "%+")
 .service = "http"
 .event_type = string(.event_type) ?? "request"
 
-eid = string(.event_id) ?? ""
-if length(eid) != 36 {
-  h = slice!(sha2(raw_line, variant: "SHA-256"), 0, 32)
-  .event_id = slice!(h, 0, 8) + "-" + slice!(h, 8, 12) + "-4" + slice!(h, 13, 16) + "-a" + slice!(h, 17, 20) + "-" + slice!(h, 20, 32)
+# El señuelo web asigna un UUID por petición al registrarla: esa es la identidad de la ocurrencia.
+# Sin él, stamp_ingest la deriva de la posición en el fichero (como en Cowrie y OpenCanary).
+.ingest = {"offset": pos, "raw_sha256": sha2(raw_line, variant: "SHA-256")}
+eid = downcase(string(.event_id) ?? "")
+if match(eid, r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') {
+  .event_id = eid
+  .ingest.identity = "producer/1"
+} else {
+  del(.event_id)
 }
 
 b = string(.http.body) ?? ""

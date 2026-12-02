@@ -38,7 +38,30 @@ acabar indexadas, ignoradas o inválidas. Cada evento indexado lleva `ingest.run
 (`http://pl-vector:9598/metrics`, sin puerto en el host) y `tools/accounting.py` los convierte en
 una tabla por fuente o los compara con un manifiesto (`check`): cualquier diferencia, aunque sea de
 una línea, es un fallo. Si OpenSearch rechaza eventos, Vector solo los cuenta en global y la
-herramienta declara desconocida la pérdida de cada fuente.
+herramienta declara desconocida la pérdida de cada fuente. Lo que el productor no llegó a escribir
+(señuelo web: cola llena, error de disco) no pasa por Vector: el señuelo lo declara en
+`web.loss.jsonl` y `check --producer-losses <ruta>/web.loss.jsonl` lo cuenta como diferencia de esa
+fuente; tras una parada no limpia del productor, o si el registro no está en esa ruta, la pérdida es
+de magnitud desconocida.
+
+### Identidad de cada ocurrencia
+`event_id` (y el `_id` en OpenSearch) identifica la ocurrencia, no el texto: se deriva del productor,
+la ejecución, la posición de la línea en su fichero y el hash del contenido, que se guarda aparte en
+`ingest.raw_sha256`. Releer la misma posición (reinicio, checkpoints perdidos, rotación) sobrescribe
+el mismo documento; dos líneas idénticas en posiciones distintas son dos eventos. Lo comprueba
+`tests/occurrence_identity.sh`. `ingest.adapter` dice qué versión del adaptador escribió cada documento
+e `ingest.provenance` su clase de procedencia (`synthetic` o `live`).
+
+Cada perfil y versión del adaptador escribe en sus propios índices
+(`honeypot-events-<perfil>-legacy2-AAAA.MM.DD`); los paneles leen el alias `honeypot-events`, que
+también incluye los índices anteriores (`honeypot-events-AAAA.MM.DD`, lector N−1). Para volver a la
+versión anterior se sacan del alias los índices de la nueva, sin borrar nada:
+```bash
+POST /_aliases {"actions":[{"remove":{"index":"honeypot-events-*-legacy2-*","alias":"honeypot-events"}}]}
+```
+y se despliega la configuración de Vector anterior. `add` con el mismo patrón la restaura. Los
+índices que se creen después vuelven a entrar en el alias por la plantilla. `e2e_check.sh` (paso 9)
+ensaya la reversión y la restauración.
 Abre <http://localhost:5601/app/dashboards#/view/hp-dashboard> (rango de tiempo: últimos 30 días).
 
 ## 2. Modo con logs reales (A y B escribiendo en sus volúmenes)
@@ -67,9 +90,15 @@ mapa y países (paneles vacíos). GeoIP es un enriquecimiento opcional y no camb
 DB-IP publica una edición al mes: vuelve a ejecutar el script para actualizarla.
 
 ## 5. Dashboards
+
+![Dashboard con datos sintéticos](../../docs/img/dashboard.png)
+
+_Dashboard con el perfil `synthetic` (datos inventados; las vistas sensibles los marcan como `synthetic`). Captura de la aceptación W06 en CI._
+
 `dashboards/honeypot.ndjson` se genera con `python3 tools/build_dashboards.py`. Contiene: eventos totales,
 serie por hora y por día, top `attack_type`, técnicas y tácticas MITRE, top IPs, mapa, países, usuarios,
-contraseñas, comandos, paths y payloads web, tabla de sesiones y búsqueda guardada de detalle (drill-down:
+contraseñas, comandos, paths y payloads web (los de contraseñas, comandos y payloads separan cada
+valor por clase de procedencia, `synthetic` o `live`), tabla de sesiones y búsqueda guardada de detalle (drill-down:
 clic en un valor → filtro). Filtros: selector de fechas, y controles de servicio, honeypot, tipo de ataque e IP.
 Si algún panel pide campos, refresca el index pattern (Dashboards Management → Index patterns).
 
@@ -85,8 +114,9 @@ Todo está en **`vector/rules/classify.vrl`** (comentado). Cada evento conserva 
 | `rule.matches` | Todas las reglas web que coinciden, en orden de precedencia (solapamientos) |
 
 Precedencia web: `command_injection > lfi_rfi > sqli > xss > recon_scan`. Así `?host=1;cat /etc/passwd`
-es `command_injection` y `rule.matches` conserva también `web.lfi_rfi`. Las conexiones desde loopback
-(healthchecks de los contenedores) son `connection.sensor_health` con `attack_type=other`.
+es `command_injection` y `rule.matches` conserva también `web.lfi_rfi`. Las conexiones (y su cierre), comandos y peticiones
+desde loopback son el latido de los healthchecks (cada 10 s): `<event_type>.sensor_health` con `attack_type=other`.
+Un login desde loopback sigue siendo un intento. `tools/visibility.py` usa el latido para separar silencio de cero eventos.
 
 Los comandos Redis conservan la semántica de su servicio: `attack_type=redis_command`, `rule.id=redis.command`
 y **sin técnica MITRE**. Es un comando del protocolo Redis, enviado sin login ni shell, y el señuelo solo lo
@@ -107,7 +137,8 @@ docker compose restart pl-vector
 
 | Versión | Revisión | Notas |
 |---|---|---|
-| 1.2.0 | esta rama (W03) | Redis: `redis_command` sin MITRE (177 eventos de muestra dejan de ser `post_exploitation_command`) |
+| 1.3.0 | esta rama (W06) | Latido: conexión, cierre, comando o petición desde loopback es `<event_type>.sensor_health`, no `recon_scan`; las muestras no cambian |
+| 1.2.0 | W03 | Redis: `redis_command` sin MITRE (177 eventos de muestra dejan de ser `post_exploitation_command`) |
 | 1.1.0 | `e6e5f8c` | Compila con Vector 0.43.1; añade `rule.*`, precedencia contextual y salud por loopback |
 | 1.0.0 | `c81fdf0` | Última revisión validada antes de W03; mismos `attack_type` que 1.1.0 sobre las muestras, sin `rule.*` |
 
@@ -117,18 +148,21 @@ git checkout e6e5f8c -- modules/pipeline/vector/rules/classify.vrl
 docker compose restart pl-vector
 ```
 Cada versión tiene su baseline en `vector/baseline/winnie-legacy-<versión>.json`. Compararlos muestra qué
-cambia al volver atrás. 1.1.0 → 1.0.0 no cambia ningún recuento por `attack_type`, y 1.2.0 → 1.1.0 solo mueve
-los 177 comandos Redis. Los tests de `vector/tests.yaml` escritos para la versión nueva fallarán con la antigua:
+cambia al volver atrás. 1.1.0 → 1.0.0 no cambia ningún recuento por `attack_type`, 1.2.0 → 1.1.0 solo mueve
+los 177 comandos Redis y 1.3.0 → 1.2.0 no cambia ningún recuento (las muestras no traen tráfico de loopback). Los tests de `vector/tests.yaml` escritos para la versión nueva fallarán con la antigua:
 es lo esperado.
 Los eventos ya indexados no se reclasifican (borra el índice y reinicia con `docker compose down -v` si necesitas
-reprocesar; el `_id` determinista evita duplicados al releer).
+reprocesar; el `_id` por ocurrencia evita duplicados al releer).
 
 ## 7. Exportar datos para el informe
 ```bash
 python3 tools/export_events.py --format csv --since 7d --out export-7d.csv
 python3 tools/export_events.py --format ndjson --query 'attack_type:sqli' --out export-sqli.ndjson
 ```
-También: en cualquier tabla de Dashboards, *Inspect → Download CSV*.
+Solo salen los campos autorizados, también en NDJSON: nunca el usuario ni la contraseña probados; cada fila dice
+su clase de procedencia (`ingest.provenance`) y, en CSV, comandos y payloads salen como texto inerte
+([runbook](../../docs/RUN.md#export-para-el-informe)). *Inspect → Download CSV* en Dashboards no
+aplica ese filtro: no lo uses para el informe.
 
 ## Verificación rápida
 ```bash

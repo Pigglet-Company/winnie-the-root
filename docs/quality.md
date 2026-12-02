@@ -4,7 +4,7 @@ Run these from the repository root with Python 3.12 in a virtual environment.
 
 ```sh
 python -m pip install ruff==0.11.13 -r modules/web-honeypot/requirements-dev.txt
-ruff check modules tests
+ruff check modules tests it ml modalities
 python -m unittest discover -s tests -v
 (cd modules/web-honeypot && python -m pytest -q)
 (cd modules/pipeline && python tools/build_dashboards.py)

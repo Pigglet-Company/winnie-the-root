@@ -118,6 +118,10 @@ Cuando termine, abre:
 
 **http://localhost:5601/app/dashboards#/view/hp-dashboard**
 
+![Dashboard con datos sintéticos](docs/img/dashboard.png)
+
+_Dashboard con el perfil `synthetic` (datos inventados; las vistas sensibles los marcan como `synthetic`). Captura de la aceptación W06 en CI._
+
 Selecciona un rango de fechas que incluya los últimos 30 días si los
 paneles aparecen vacíos.
 
