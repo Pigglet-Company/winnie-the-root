@@ -495,3 +495,22 @@ _Avoid_: monitor de red (es la salud del sensor vista por la pasarela), auditor�
 **Retirada del cliente**:
 Borrar del lado del proveedor todo lo recibido de un cliente, con su clave, de modo que no se pueda restaurar ni recibir nada más.
 _Avoid_: retirada del sensor, baja, borrado por retención
+
+
+## Industrial
+
+**Perfil industrial**:
+Los plugins del catálogo de plugins pensados para entornos OT, separados de los IT: un perfil de sensor que activa alguno no activa plugins IT, y ninguno se abre sin un expediente de emplazamiento válido, aunque lo pida la gestión. Nunca hacen de proxy ni controlan el proceso real.
+_Avoid_: perfil a secas (es el de despliegue), modo OT, plugin OT a secas
+
+**Expediente de emplazamiento**:
+Lo que debe constar para abrir el perfil industrial en un sitio concreto: propietario, gemelo o laboratorio, evaluación de disponibilidad y de seguridad funcional, ventana de cambio, límites de red, mecanismo de parada independiente, responsable OT y su decisión. Lo firma el responsable OT para un sensor. El trabajo en planta necesita una decisión posterior del cliente.
+_Avoid_: expediente a secas, expediente de modalidad (es el de gestionado o híbrido), expediente de entrega (es el de una versión)
+
+**Responsable OT**:
+La persona del cliente que responde del entorno industrial y firma su expediente de emplazamiento con una clave propia, distinta de la de la gestión.
+_Avoid_: administrador, responsable de planta a secas
+
+**Ventana de cambio**:
+El intervalo acordado con el responsable OT en el que el perfil industrial puede estar abierto; al cerrarse, se para.
+_Avoid_: ventana a secas (es del piloto), ventana de mantenimiento

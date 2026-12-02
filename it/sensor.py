@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import IO, Any, Optional
 
 import contract
+import ot
 import plugin as plugin_pkg
 import profile
 
@@ -197,8 +198,10 @@ class Plugin:
 class Supervisor:
     def __init__(self, agent: Any, host: str = "127.0.0.1", tls_cert: Optional[str] = None,
                  tls_key: Optional[str] = None, manifest: Optional[dict[str, Any]] = None,
-                 plugins: Optional[plugin_pkg.Loaded] = None):
+                 plugins: Optional[plugin_pkg.Loaded] = None, industrial: Optional[ot.Gate] = None):
         self.agent, self.host, self.tls_cert, self.tls_key = agent, host, tls_cert, tls_key
+        self.industrial = industrial or ot.Gate(None, None, getattr(agent, "sensor_id", ""))
+        self.closed: dict[str, str] = {}   # plugins del perfil industrial que la puerta OT no deja abrir
         plugins = plugins or plugin_pkg.Loaded([], {})
         self.rejected = dict(plugins.rejected)
         self.packages = {p.name: p for p in plugins.packages}
@@ -222,7 +225,10 @@ class Supervisor:
         with self.lock:
             self.agent.producer = {**self.agent.producer, "config_ref": ref}
             self.agent.emit("config.change", {"revision": doc["revision"], "config_ref": ref}, None)
+            self.closed.clear()
             for name, conf in self.effective(plugins).items():
+                if conf["enabled"] and self._refused(name):
+                    continue
                 current = self.plugins.get(name)
                 if current is not None and current.conf == conf:
                     continue
@@ -232,12 +238,35 @@ class Supervisor:
                 if conf["enabled"]:
                     self.plugins[name] = Plugin(self, name, conf, self.packages.get(name))
 
+    def _refused(self, name: str) -> bool:
+        """Puerta OT antes de lanzar: un plugin industrial sin expediente válido se para y no abre su puerto,
+        aunque lo active un perfil firmado por gestión. Con el lock tomado."""
+        if not ot.is_industrial(self.manifest["plugins"][name]):
+            return False
+        why = self.industrial.refusal()
+        if why is None:
+            return False
+        if name in self.plugins:
+            self.plugins.pop(name).stop()
+        self.closed[name] = why
+        log.warning("plugin %s del perfil industrial rechazado: %s", name, why)
+        return True
+
+    def enforce(self) -> None:
+        """Vuelve a pasar la puerta OT por los plugins industriales en marcha: al cerrarse la ventana de cambio o
+        cambiar el expediente se paran sin esperar a un perfil nuevo."""
+        with self.lock:
+            for name in list(self.plugins):
+                self._refused(name)
+
     def status(self) -> dict[str, dict[str, Any]]:
         out = {name: {"state": "desactivado", "pid": None, "restarts": 0, "port": None}
                for name in self.manifest["plugins"]}
         for name, why in self.rejected.items():   # nunca se lanza: su puerto no llega a abrirse
             if name in out:   # `name_taken`: la fila es la del plugin propio, que sigue siendo suyo
                 continue
+            out[name] = {"state": "rechazado", "reason": why, "pid": None, "restarts": 0, "port": None}
+        for name, why in self.closed.items():
             out[name] = {"state": "rechazado", "reason": why, "pid": None, "restarts": 0, "port": None}
         for name, p in list(self.plugins.items()):
             out[name] = p.status()
@@ -313,7 +342,7 @@ def run_main(a: argparse.Namespace, ap: argparse.ArgumentParser) -> None:
     agent = Agent(a.queue, tenant_id=a.tenant, sensor_id=a.sensor)
     agent.start_heartbeat()
     agent.start_delivery(enroll.sender(a.collector, a.sensor_dir))
-    sup = Supervisor(agent, a.host, a.tls_cert, a.tls_key, plugins=external)
+    sup = Supervisor(agent, a.host, a.tls_cert, a.tls_key, plugins=external, industrial=ot.from_args(a, a.sensor, ap))
     applier = profile.Applier(Path(a.sensor_dir), a.tenant, a.sensor, enroll.profile_key(Path(a.sensor_dir)),
                               sup.manifest)
     if applier.applied():
@@ -328,6 +357,7 @@ def run_main(a: argparse.Namespace, ap: argparse.ArgumentParser) -> None:
                 log.warning("perfil r%s rechazado", rev)
         except enroll.DeliveryError as e:
             log.warning("sin buzón: %s", e)
+        sup.enforce()
         time.sleep(a.poll_s)
 
 
@@ -350,6 +380,7 @@ def main() -> None:
     r.add_argument("--tls-cert")
     r.add_argument("--tls-key")
     plugin_pkg.add_arguments(r)
+    ot.add_arguments(r)
     r.add_argument("--poll-s", type=float, default=30.0)
     r.add_argument("--allow-unencrypted-queue", action="store_true")
     a = ap.parse_args()

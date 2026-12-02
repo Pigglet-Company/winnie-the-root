@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 import contract
+import ot
 from profile import canonical, load_manifest
 
 CORE_CAPTURE = frozenset(v for spec in load_manifest()["plugins"].values()
@@ -45,6 +46,7 @@ MAX_FDS = 256
 TRANSPORTS = {"tcp"}
 DECLARATION, SIGNATURE = "plugin.json", "plugin.sig"
 REQUIRED_FIELDS = {"enabled", "port", "max_events_per_s"}
+CONTROL_MARKERS = ("upstream", "proxy", "forward", "target")   # un campo así llevaría tráfico hacia el proceso
 log = logging.getLogger("winnie.it.plugin")
 
 
@@ -168,6 +170,10 @@ def _package(path: Path, decl: dict[str, Any], files: dict[str, str], key: Ed255
         raise PluginError("capture_not_allowed")
     if not (0 < memory_mb <= MAX_MEMORY_MB and 0 < fds <= MAX_FDS):
         raise PluginError("limit_exceeded")
+    if catalogue.get("profile", ot.INDUSTRIAL) != ot.INDUSTRIAL:
+        raise PluginError("bad_declaration")
+    if ot.is_industrial(catalogue) and any(m in f.lower() for f in fields for m in CONTROL_MARKERS):
+        raise PluginError("ot_control_not_allowed")   # OT-ISO-001: sin proxy ni control hacia el proceso real
     return Package(name, version, path / entry, frozenset(kinds), memory_mb, fds, catalogue, key)
 
 
