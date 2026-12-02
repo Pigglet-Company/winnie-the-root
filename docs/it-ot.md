@@ -18,12 +18,17 @@ lanza ni abre su puerto, aunque un perfil de sensor firmado por la gestión lo a
 
 | Motivo | Cuándo |
 |---|---|
-| `ot_sin_expediente` | Sin `--ot-key`/`--ot-dossier` (instalación IT) |
-| `bad_signature` | El expediente no lo firma la clave del responsable OT (la de la gestión no vale) |
-| `expediente_incompleto:<campo>` | Falta un campo del expediente de emplazamiento |
-| `not_for_this_sensor` | El expediente es de otro sensor |
-| `planta_sin_decision` | `environment: "planta"`: el trabajo en planta necesita una decisión posterior del cliente |
-| `fuera_de_ventana` | Fuera de la ventana de cambio. En cada ciclo del sensor (`enforce`), los plugins ya abiertos se paran sin esperar a un perfil nuevo |
+| `ot_dossier_missing` | Sin `--ot-key`/`--ot-dossier` (instalación IT) |
+| `management_key_not_ot` | `--ot-key` es la clave de gestión del sensor (la que firma los perfiles de sensor) |
+| `bad_signature` | El expediente de emplazamiento no lo firma la clave del responsable OT |
+| `dossier_incomplete:<campo>` | Falta un campo del expediente de emplazamiento, o `environment` no es `laboratorio` ni `planta` |
+| `not_for_this_sensor` | El expediente de emplazamiento es de otro sensor |
+| `plant_needs_decision` | `environment: "planta"`: el trabajo en planta necesita una decisión posterior del cliente |
+| `outside_change_window` | Fuera de la ventana de cambio |
+
+En cada ciclo del sensor (`--poll-s`, 30 s por defecto) la puerta se vuelve a pasar por los plugins industriales
+en marcha: al cerrarse la ventana de cambio se paran como mucho un ciclo después, sin esperar a un perfil nuevo.
+Un plugin cerrado no arranca solo cuando se abre la ventana: lo arranca el siguiente perfil de sensor aplicado.
 
 Además:
 
@@ -42,10 +47,16 @@ Además:
  "change_window": {"from": "2027-03-10T08:00:00Z", "to": "2027-03-10T18:00:00Z"},
  "network_limits": ["sólo VLAN de laboratorio 210", "sin ruta hacia la red de control"],
  "independent_stop": "corte de la toma del switch por el responsable OT",
- "decision": {"by": "…", "at": "2027-03-09", "next_step": "prueba en laboratorio"}}
+ "authorization": {"by": "…", "at": "2027-03-09", "scope": "prueba del banner industrial en el laboratorio"}}
 ```
 
+`authorization` es la autorización específica para trabajar en ese laboratorio. La decisión sobre el siguiente
+paso llega después, tras revisar el resultado, y no forma parte del expediente de emplazamiento.
+
 Lo firma el responsable OT con su propia clave Ed25519. La clave de distribución firma el paquete y la de la
-gestión firma el perfil de sensor: ninguna de las dos abre el perfil industrial.
+gestión firma el perfil de sensor: ninguna de las dos abre el perfil industrial, y la puerta rechaza la de gestión
+si se pasa como `--ot-key`. La clave del responsable OT se instala en el host del sensor, como la de distribución;
+la consola de gestión no puede cambiarla. Quien administra ese host puede instalar otra: es la misma frontera de
+confianza que la del resto del sensor, y la revisión del laboratorio comprueba qué clave hay.
 
 Esta puerta no bloquea una release IT dedicada: sin plugins industriales no hace nada.

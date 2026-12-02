@@ -3,8 +3,9 @@
 
 El perfil industrial está separado del IT y cerrado por defecto. Un plugin de ese perfil no se lanza ni abre su
 puerto sin un expediente de emplazamiento completo, firmado por el responsable OT con su propia clave (no la de
-gestión), para este sensor, en laboratorio y dentro de su ventana de cambio. Ni el administrador ni un perfil
-firmado por gestión lo saltan. El trabajo en planta necesita una decisión posterior del cliente y aquí se rechaza.
+gestión), para este sensor, en laboratorio, con autorización específica y dentro de su ventana de cambio. Ni el
+administrador ni un perfil firmado por gestión lo saltan: la clave de gestión no vale como clave del responsable
+OT. El trabajo en planta necesita una decisión posterior del cliente y aquí se rechaza.
 
     python3 it/ot.py check expediente.json                          # qué falta (1 si falta algo)
     python3 it/ot.py sign --key responsable-ot.pem expediente.json > expediente.signed.json
@@ -23,12 +24,11 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from profile import INDUSTRIAL, canonical
+from profile import canonical
 
 LAB, PLANT = "laboratorio", "planta"
-TEXT = ("site_id", "environment", "owner", "ot_owner", "twin", "availability_assessment",
-        "functional_safety_assessment")
-CLOSED = "ot_sin_expediente"
+TEXT = ("site_id", "owner", "ot_owner", "twin", "availability_assessment", "functional_safety_assessment")
+CLOSED = "ot_dossier_missing"
 
 
 def _text(value: Any) -> bool:
@@ -52,7 +52,10 @@ def _window(d: dict[str, Any]) -> Optional[tuple[datetime, datetime]]:
 def gaps(dossier: Any) -> list[str]:
     """Lo que falta en el expediente de emplazamiento, en el orden de la ficha; vacío si está completo."""
     d = dossier if isinstance(dossier, dict) else {}
-    out = [k for k in ("sensor_id",) + TEXT if not _text(d.get(k))]
+    out = [k for k in ("sensor_id",) + TEXT[:1] if not _text(d.get(k))]
+    if d.get("environment") not in (LAB, PLANT):
+        out.append("environment")
+    out += [k for k in TEXT[1:] if not _text(d.get(k))]
     if _window(d) is None:
         out.append("change_window")
     limits = d.get("network_limits")
@@ -60,9 +63,9 @@ def gaps(dossier: Any) -> list[str]:
         out.append("network_limits")
     if not _text(d.get("independent_stop")):
         out.append("independent_stop")
-    dec = d.get("decision") if isinstance(d.get("decision"), dict) else {}
-    if not all(_text(dec.get(k)) for k in ("by", "at", "next_step")):
-        out.append("decision")
+    auth = d.get("authorization") if isinstance(d.get("authorization"), dict) else {}
+    if not all(_text(auth.get(k)) for k in ("by", "at", "scope")):   # autorización específica del laboratorio
+        out.append("authorization")
     return out
 
 
@@ -75,12 +78,21 @@ class Gate:
     """Decide si el perfil industrial puede abrirse en este sensor ahora. `refusal()` es None o el motivo."""
 
     def __init__(self, ot_key: Optional[Ed25519PublicKey], signed: Optional[dict[str, str]], sensor_id: str,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 management_key: Optional[Ed25519PublicKey] = None):
         self.key, self.signed, self.sensor_id, self.now = ot_key, signed, sensor_id, now
+        self.management_key = management_key
+
+    @classmethod
+    def closed(cls, sensor_id: str) -> "Gate":
+        """Instalación IT: sin clave del responsable OT ni expediente de emplazamiento."""
+        return cls(None, None, sensor_id)
 
     def refusal(self) -> Optional[str]:
         if self.key is None or self.signed is None:
             return CLOSED
+        if self.management_key is not None and _raw(self.key) == _raw(self.management_key):
+            return "management_key_not_ot"
         try:
             data = self.signed["document"].encode()
             self.key.verify(base64.b64decode(self.signed["signature"], validate=True), data)
@@ -89,33 +101,32 @@ class Gate:
             return "bad_signature"
         missing = gaps(d)
         if missing:
-            return f"expediente_incompleto:{missing[0]}"
+            return f"dossier_incomplete:{missing[0]}"
         if d["sensor_id"] != self.sensor_id:
             return "not_for_this_sensor"
         if d["environment"] == PLANT:
-            return "planta_sin_decision"
-        if d["environment"] != LAB:
-            return "expediente_incompleto:environment"
+            return "plant_needs_decision"
         start, end = _window(d)
         if not start <= self.now() < end:
-            return "fuera_de_ventana"
+            return "outside_change_window"
         return None
 
 
-def is_industrial(catalogue: Any) -> bool:
-    return isinstance(catalogue, dict) and catalogue.get("profile") == INDUSTRIAL
+def _raw(key: Ed25519PublicKey) -> bytes:
+    return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
-def from_args(a: argparse.Namespace, sensor_id: str, ap: argparse.ArgumentParser) -> Gate:
+def from_args(a: argparse.Namespace, sensor_id: str, management_key: Ed25519PublicKey,
+              ap: argparse.ArgumentParser) -> Gate:
     """Puerta del sensor desde `--ot-key`/`--ot-dossier`; sin ellos el perfil industrial queda cerrado."""
     if bool(a.ot_key) != bool(a.ot_dossier):
         ap.error("--ot-key y --ot-dossier van juntos")
     if not a.ot_key:
-        return Gate(None, None, sensor_id)
+        return Gate.closed(sensor_id)
     key = serialization.load_pem_public_key(Path(a.ot_key).read_bytes())
     if not isinstance(key, Ed25519PublicKey):
         ap.error("la clave del responsable OT no es Ed25519")
-    return Gate(key, json.loads(Path(a.ot_dossier).read_text()), sensor_id)
+    return Gate(key, json.loads(Path(a.ot_dossier).read_text()), sensor_id, management_key=management_key)
 
 
 def add_arguments(ap: argparse.ArgumentParser) -> None:
@@ -128,7 +139,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check", help="qué falta en un expediente de emplazamiento")
     c.add_argument("dossier")
-    s = sub.add_parser("sign", help="firma el expediente con la clave privada del responsable OT")
+    s = sub.add_parser("sign", help="firma el expediente de emplazamiento con la clave privada del responsable OT")
     s.add_argument("--key", required=True)
     s.add_argument("dossier")
     a = ap.parse_args(argv)
@@ -148,7 +159,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("Perfil industrial cerrado. Falta en el expediente de emplazamiento:")
         print("\n".join(f"- {x}" for x in missing))
         return 1
-    print("Expediente de emplazamiento completo; falta la firma del responsable OT y su ventana.")
+    print("Expediente de emplazamiento completo; para abrir el perfil industrial falta la firma del responsable OT"
+          " y estar dentro de la ventana de cambio.")
     return 0
 
 

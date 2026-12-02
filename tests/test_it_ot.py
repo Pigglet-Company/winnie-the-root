@@ -35,7 +35,8 @@ DOSSIER = {
     "change_window": {"from": "2027-03-10T08:00:00Z", "to": "2027-03-10T18:00:00Z"},
     "network_limits": ["sólo VLAN de laboratorio 210", "sin ruta hacia la red de control"],
     "independent_stop": "corte de la toma del switch del laboratorio por el responsable OT",
-    "decision": {"by": "Responsable OT de planta norte", "at": "2027-03-09", "next_step": "prueba en laboratorio"},
+    "authorization": {"by": "Responsable OT de planta norte", "at": "2027-03-09",
+                      "scope": "prueba del banner industrial en el laboratorio de integración"},
 }
 
 
@@ -49,18 +50,20 @@ class DossierTest(unittest.TestCase):
     def setUp(self):
         self.ot_key = Ed25519PrivateKey.generate()
 
-    def gate(self, dossier=DOSSIER, key=None, sensor_id="S1", now=NOW):
+    def gate(self, dossier=DOSSIER, key=None, sensor_id="S1", now=NOW, management_key=None):
         signed = None if dossier is None else ot.sign(key or self.ot_key, dossier)
-        return ot.Gate(self.ot_key.public_key(), signed, sensor_id, lambda: now)
+        return ot.Gate(self.ot_key.public_key(), signed, sensor_id, lambda: now, management_key)
 
     def test_without_a_dossier_or_with_an_incomplete_one_the_industrial_profile_stays_closed(self):
-        self.assertEqual(self.gate(None).refusal(), "ot_sin_expediente")
+        self.assertEqual(self.gate(None).refusal(), "ot_dossier_missing")
+        self.assertEqual(ot.Gate.closed("S1").refusal(), "ot_dossier_missing")
         self.assertEqual(ot.gaps({"sensor_id": "S1"}),
                          ["site_id", "environment", "owner", "ot_owner", "twin", "availability_assessment",
                           "functional_safety_assessment", "change_window", "network_limits", "independent_stop",
-                          "decision"])
+                          "authorization"])
         bad = dict(DOSSIER, independent_stop="")
-        self.assertEqual(self.gate(bad).refusal(), "expediente_incompleto:independent_stop")
+        self.assertEqual(self.gate(bad).refusal(), "dossier_incomplete:independent_stop")
+        self.assertEqual(self.gate(dict(DOSSIER, environment="oficina")).refusal(), "dossier_incomplete:environment")
 
     def test_a_complete_lab_dossier_signed_by_the_ot_owner_opens_it_for_its_sensor_and_window(self):
         self.assertIsNone(self.gate().refusal())
@@ -69,10 +72,14 @@ class DossierTest(unittest.TestCase):
         self.assertEqual(self.gate(key=Ed25519PrivateKey.generate()).refusal(), "bad_signature")
         self.assertEqual(self.gate(sensor_id="S2").refusal(), "not_for_this_sensor")
         late = datetime(2027, 3, 10, 18, 0, 1, tzinfo=timezone.utc)
-        self.assertEqual(self.gate(now=late).refusal(), "fuera_de_ventana")
+        self.assertEqual(self.gate(now=late).refusal(), "outside_change_window")
+
+    def test_the_management_key_is_not_valid_as_the_ot_owners_key(self):
+        self.assertEqual(self.gate(management_key=self.ot_key.public_key()).refusal(), "management_key_not_ot")
+        self.assertIsNone(self.gate(management_key=Ed25519PrivateKey.generate().public_key()).refusal())
 
     def test_work_in_a_real_plant_needs_a_later_decision_and_is_refused_here(self):
-        self.assertEqual(self.gate(dict(DOSSIER, environment="planta")).refusal(), "planta_sin_decision")
+        self.assertEqual(self.gate(dict(DOSSIER, environment="planta")).refusal(), "plant_needs_decision")
 
 
 @unittest.skipIf(Ed25519PrivateKey is None, "sin cryptography")
@@ -87,7 +94,7 @@ class IndustrialProfileTest(unittest.TestCase):
         signed = None if dossier is None else ot.sign(self.ot_key, dossier)
         gate = ot.Gate(self.ot_key.public_key(), signed, "S1", lambda: now)
         sup = sensor.Supervisor(self.agent, plugins=plugin.load_external(self.root, self.dist.public_key()),
-                                industrial=gate)
+                                ot_gate=gate)
         self.addCleanup(sup.stop)
         return sup
 
@@ -96,8 +103,11 @@ class IndustrialProfileTest(unittest.TestCase):
 
     def test_even_an_admin_signed_profile_is_refused_before_the_listener_opens_without_the_dossier(self):
         sup = self.supervisor()
-        sup.apply(self.profile())
-        self.assertEqual(sup.health()["banner"], {"state": "rechazado", "restarts": 0, "reason": "ot_sin_expediente"})
+        admin = Ed25519PrivateKey.generate()   # clave de gestión: firma el perfil de sensor
+        applier = profile.Applier(Path(tempfile.mkdtemp()), "T1", "S1", admin.public_key(), sup.manifest)
+        applier.apply(profile.issue(admin, sup.manifest, "T1", "S1", 1, self.profile()["plugins"]))
+        sup.apply(applier.applied())
+        self.assertEqual(sup.health()["banner"], {"state": "rechazado", "restarts": 0, "reason": "ot_dossier_missing"})
         with self.assertRaises(ConnectionRefusedError):
             greet(self.port)
 
@@ -111,9 +121,10 @@ class IndustrialProfileTest(unittest.TestCase):
         sup = self.supervisor(DOSSIER)
         sup.apply(self.profile())
         self.assertTrue(wait(lambda: sup.status()["banner"]["state"] == "activo"))
-        sup.industrial.now = lambda: datetime(2027, 3, 11, tzinfo=timezone.utc)
+        sup.ot_gate.now = lambda: datetime(2027, 3, 11, tzinfo=timezone.utc)
         sup.enforce()
-        self.assertEqual(sup.health()["banner"], {"state": "rechazado", "restarts": 0, "reason": "fuera_de_ventana"})
+        self.assertEqual(sup.health()["banner"],
+                         {"state": "rechazado", "restarts": 0, "reason": "outside_change_window"})
         self.assertTrue(wait(self.closed))
 
     def closed(self):

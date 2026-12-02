@@ -504,7 +504,7 @@ Los plugins del catálogo de plugins pensados para entornos OT, separados de los
 _Avoid_: perfil a secas (es el de despliegue), modo OT, plugin OT a secas
 
 **Expediente de emplazamiento**:
-Lo que debe constar para abrir el perfil industrial en un sitio concreto: propietario, gemelo o laboratorio, evaluación de disponibilidad y de seguridad funcional, ventana de cambio, límites de red, mecanismo de parada independiente, responsable OT y su decisión. Lo firma el responsable OT para un sensor. El trabajo en planta necesita una decisión posterior del cliente.
+Lo que debe constar para abrir el perfil industrial en un sitio concreto: propietario, gemelo o laboratorio, evaluación de disponibilidad y de seguridad funcional, ventana de cambio, límites de red, mecanismo de parada independiente, responsable OT y la autorización específica para el laboratorio. Lo firma el responsable OT para un sensor. El trabajo en planta necesita una decisión posterior del cliente.
 _Avoid_: expediente a secas, expediente de modalidad (es el de gestionado o híbrido), expediente de entrega (es el de una versión)
 
 **Responsable OT**:

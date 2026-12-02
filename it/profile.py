@@ -22,6 +22,10 @@ MANIFEST_PATH = Path(__file__).with_name("manifest.json")
 INDUSTRIAL = "industrial"   # perfil del catálogo de un plugin industrial (H07-OT)
 
 
+def is_industrial(catalogue: Any) -> bool:
+    return isinstance(catalogue, dict) and catalogue.get("profile") == INDUSTRIAL
+
+
 class ProfileError(Exception):
     """Motivo corto y estable: se informa tal cual como error del perfil."""
 
@@ -74,7 +78,7 @@ def validate(manifest: dict[str, Any], plugins: Any) -> None:
             if port in ports:
                 raise ProfileError(f"port_taken:{name}")
             ports[port] = name
-            profiles.add(spec.get("profile") == INDUSTRIAL)
+            profiles.add(is_industrial(spec))
     if len(profiles) > 1:   # el perfil industrial va separado: nunca junto a plugins IT activos
         raise ProfileError("industrial_mixed")
 
