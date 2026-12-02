@@ -28,7 +28,7 @@ lanza ni abre su puerto, aunque un perfil de sensor firmado por la gestión lo a
 
 En cada ciclo del sensor (`--poll-s`, 30 s por defecto) la puerta se vuelve a pasar por los plugins industriales
 en marcha: al cerrarse la ventana de cambio se paran como mucho un ciclo después, sin esperar a un perfil nuevo.
-Un plugin cerrado no arranca solo cuando se abre la ventana: lo arranca el siguiente perfil de sensor aplicado.
+Un plugin cerrado no arranca solo cuando se abre la ventana de cambio: lo arranca el siguiente perfil de sensor aplicado.
 
 Además:
 

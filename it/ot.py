@@ -27,7 +27,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from profile import canonical
 
 LAB, PLANT = "laboratorio", "planta"
-TEXT = ("site_id", "owner", "ot_owner", "twin", "availability_assessment", "functional_safety_assessment")
+SITE_TEXT = ("sensor_id", "site_id")
+RESPONSIBLE_TEXT = ("owner", "ot_owner", "twin", "availability_assessment", "functional_safety_assessment")
 CLOSED = "ot_dossier_missing"
 
 
@@ -52,10 +53,10 @@ def _window(d: dict[str, Any]) -> Optional[tuple[datetime, datetime]]:
 def gaps(dossier: Any) -> list[str]:
     """Lo que falta en el expediente de emplazamiento, en el orden de la ficha; vacío si está completo."""
     d = dossier if isinstance(dossier, dict) else {}
-    out = [k for k in ("sensor_id",) + TEXT[:1] if not _text(d.get(k))]
+    out = [k for k in SITE_TEXT if not _text(d.get(k))]
     if d.get("environment") not in (LAB, PLANT):
         out.append("environment")
-    out += [k for k in TEXT[1:] if not _text(d.get(k))]
+    out += [k for k in RESPONSIBLE_TEXT if not _text(d.get(k))]
     if _window(d) is None:
         out.append("change_window")
     limits = d.get("network_limits")
@@ -78,15 +79,16 @@ class Gate:
     """Decide si el perfil industrial puede abrirse en este sensor ahora. `refusal()` es None o el motivo."""
 
     def __init__(self, ot_key: Optional[Ed25519PublicKey], signed: Optional[dict[str, str]], sensor_id: str,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 management_key: Optional[Ed25519PublicKey] = None):
+                 management_key: Optional[Ed25519PublicKey],
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+        """`management_key` es la clave de los perfiles de sensor: obligatoria para no aceptarla como clave OT."""
         self.key, self.signed, self.sensor_id, self.now = ot_key, signed, sensor_id, now
         self.management_key = management_key
 
     @classmethod
     def closed(cls, sensor_id: str) -> "Gate":
         """Instalación IT: sin clave del responsable OT ni expediente de emplazamiento."""
-        return cls(None, None, sensor_id)
+        return cls(None, None, sensor_id, None)
 
     def refusal(self) -> Optional[str]:
         if self.key is None or self.signed is None:
@@ -126,7 +128,7 @@ def from_args(a: argparse.Namespace, sensor_id: str, management_key: Ed25519Publ
     key = serialization.load_pem_public_key(Path(a.ot_key).read_bytes())
     if not isinstance(key, Ed25519PublicKey):
         ap.error("la clave del responsable OT no es Ed25519")
-    return Gate(key, json.loads(Path(a.ot_dossier).read_text()), sensor_id, management_key=management_key)
+    return Gate(key, json.loads(Path(a.ot_dossier).read_text()), sensor_id, management_key)
 
 
 def add_arguments(ap: argparse.ArgumentParser) -> None:

@@ -49,10 +49,12 @@ def industrial_catalogue():
 class DossierTest(unittest.TestCase):
     def setUp(self):
         self.ot_key = Ed25519PrivateKey.generate()
+        self.management_key = Ed25519PrivateKey.generate().public_key()
 
     def gate(self, dossier=DOSSIER, key=None, sensor_id="S1", now=NOW, management_key=None):
         signed = None if dossier is None else ot.sign(key or self.ot_key, dossier)
-        return ot.Gate(self.ot_key.public_key(), signed, sensor_id, lambda: now, management_key)
+        return ot.Gate(self.ot_key.public_key(), signed, sensor_id, management_key or self.management_key,
+                       lambda: now)
 
     def test_without_a_dossier_or_with_an_incomplete_one_the_industrial_profile_stays_closed(self):
         self.assertEqual(self.gate(None).refusal(), "ot_dossier_missing")
@@ -92,7 +94,7 @@ class IndustrialProfileTest(unittest.TestCase):
 
     def supervisor(self, dossier=None, now=NOW):
         signed = None if dossier is None else ot.sign(self.ot_key, dossier)
-        gate = ot.Gate(self.ot_key.public_key(), signed, "S1", lambda: now)
+        gate = ot.Gate(self.ot_key.public_key(), signed, "S1", Ed25519PrivateKey.generate().public_key(), lambda: now)
         sup = sensor.Supervisor(self.agent, plugins=plugin.load_external(self.root, self.dist.public_key()),
                                 ot_gate=gate)
         self.addCleanup(sup.stop)
