@@ -255,9 +255,13 @@ class Supervisor:
 
 # -- lado plugin: proceso aislado que sólo escribe líneas JSON en su salida -------------------------
 # Lanzador: `-c LAUNCHER memoria descriptores programa args…` fija los límites y hace exec del plugin, propio o
-# de un paquete. Sólo usa la biblioteca estándar.
-_LAUNCHER = """import os, resource, sys
-for res, value in ((resource.RLIMIT_AS, int(sys.argv[1])), (resource.RLIMIT_NOFILE, int(sys.argv[2]))):
+# de un paquete. Sólo usa la biblioteca estándar. La pila se fija también: glibc reserva a cada hilo la pila de
+# RLIMIT_STACK (8 MB por defecto), que cuenta contra RLIMIT_AS; con un hilo por conexión, unas pocas conexiones
+# agotaban el límite de memoria y el hilo nuevo no arrancaba (conexión cerrada sin saludo).
+_THREAD_STACK = 2 * 1024 * 1024
+_LAUNCHER = f"""import os, resource, sys
+for res, value in ((resource.RLIMIT_AS, int(sys.argv[1])), (resource.RLIMIT_NOFILE, int(sys.argv[2])),
+                   (resource.RLIMIT_STACK, {_THREAD_STACK})):
     soft, hard = resource.getrlimit(res)
     resource.setrlimit(res, (value if hard == resource.RLIM_INFINITY else min(value, hard), hard))
 os.execv(sys.argv[3], sys.argv[3:])

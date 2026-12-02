@@ -140,6 +140,18 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual({(r["provenance"]["producer"], r["provenance"]["version"]) for r in (start, end)},
                          {("plugin:banner", "0.1.0")}, "cada registro nombra el paquete que lo produjo")
 
+    def test_the_banner_greets_concurrent_connections_within_its_declared_memory_limit(self):
+        root, _ = signed_copy(self.key)
+        sup = self.supervisor(root)
+        sup.apply(self.profile())
+        self.assertTrue(wait(lambda: sup.status()["banner"]["state"] == "activo"))
+        conns = [socket.create_connection(("127.0.0.1", self.banner), timeout=3) for _ in range(12)]
+        try:
+            self.assertEqual([c.recv(64) for c in conns], [b"220 servicio listo\r\n"] * 12,
+                             "cada conexión tiene su hilo dentro del límite de memoria del paquete")
+        finally:
+            for c in conns:
+                c.close()
 
     def test_an_incompatible_package_is_rejected_before_its_port_opens_and_reported_in_the_latido(self):
         root, _ = signed_copy(self.key, abi={"min": plugin.ABI + 1, "max": plugin.ABI + 1})
