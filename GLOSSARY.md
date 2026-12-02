@@ -468,3 +468,30 @@ _Avoid_: modelo en producción, despliegue
 **Vuelta a la regla**:
 Desactivar el modelo de un tenant y ordenar otra vez con la regla, porque venció el permiso, cambió el esquema, hubo drift o coste excesivo, o quedó por debajo de la regla en dos turnos revisados.
 _Avoid_: rollback (es de las actualizaciones), apagado
+
+
+## Modalidades
+
+**Modalidad**:
+Dónde corre el producto y qué sale de casa del cliente. El **on-prem dedicado** es la de partida y no envía nada al proveedor; el **híbrido** añade sólo lo que permite un contrato de salida; el **gestionado** lo opera el proveedor con sus propios límites por tenant. Una modalidad distinta del on-prem dedicado está deshabilitada mientras su expediente no esté completo.
+_Avoid_: despliegue, SaaS a secas, cloud
+
+**Expediente de modalidad**:
+Lo que debe constar antes de habilitar una modalidad: la necesidad validada, su alcance y responsable, el contrato de salida, residencia, soporte, incidentes, exportación, borrado, cómo se medirá la salida desde fuera, los acuerdos aplicables, y una revisión independiente y la decisión de una persona sobre esa versión del contrato de salida.
+_Avoid_: expediente a secas, expediente de entrega (es el de una versión)
+
+**Contrato de salida**:
+La lista exacta de lo que puede salir hacia el proveedor en la modalidad híbrida: con qué finalidad, qué campos de cada flujo y hacia qué destinos, hasta cuándo. Lo que no nombra no sale, tampoco ante un error.
+_Avoid_: contrato a secas (es el documento comercial), telemetría
+
+**Flujo de salida**:
+Cada clase de envío que nombra un contrato de salida, como la salud de los sensores o las features. También pueden identificar al cliente, así que cada uno lleva sus propios campos.
+_Avoid_: canal (es de las releases), stream
+
+**Monitor de salida**:
+Quien mira desde fuera del cliente lo que de verdad sale, y lo compara con el contrato de salida.
+_Avoid_: monitor de red (es la salud del sensor vista por la pasarela), auditoría
+
+**Retirada del cliente**:
+Borrar del lado del proveedor todo lo recibido de un cliente, con su clave, de modo que no se pueda restaurar ni recibir nada más.
+_Avoid_: retirada del sensor, baja, borrado por retención
