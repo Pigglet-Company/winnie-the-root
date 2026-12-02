@@ -477,12 +477,12 @@ Dónde corre el producto y qué sale de casa del cliente. El **on-prem dedicado*
 _Avoid_: despliegue, SaaS a secas, cloud
 
 **Expediente de modalidad**:
-Lo que debe constar antes de habilitar una modalidad: la necesidad validada, su alcance y responsable, el contrato de salida, residencia, soporte, incidentes, exportación, borrado, los acuerdos aplicables, una revisión independiente y la decisión de una persona.
+Lo que debe constar antes de habilitar una modalidad: la necesidad validada, su alcance y responsable, el contrato de salida, residencia, soporte, incidentes, exportación, borrado, cómo se medirá la salida desde fuera, los acuerdos aplicables, y una revisión independiente y la decisión de una persona sobre esa versión del contrato de salida.
 _Avoid_: expediente a secas, expediente de entrega (es el de una versión)
 
 **Contrato de salida**:
 La lista exacta de lo que puede salir hacia el proveedor en la modalidad híbrida: con qué finalidad, qué campos de cada flujo y hacia qué destinos, hasta cuándo. Lo que no nombra no sale, tampoco ante un error.
-_Avoid_: contrato a secas (es el documento comercial), allowlist, telemetría
+_Avoid_: contrato a secas (es el documento comercial), telemetría
 
 **Flujo de salida**:
 Cada clase de envío que nombra un contrato de salida, como la salud de los sensores o las features. También pueden identificar al cliente, así que cada uno lleva sus propios campos.

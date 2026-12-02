@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import date
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -32,9 +33,12 @@ RECORD = {
     "contract": CONTRACT,
     "residency": "UE (Fráncfort)", "support": "laborables 9-18 CET", "incidents": "aviso en 24 h, informe en 72 h",
     "export": "JSONL firmado bajo demanda", "deletion": "a los 30 días o al retirar el contrato",
+    "egress_monitor": "contador de conexiones y captura en el cortafuegos de salida del cliente",
     "agreements": ["DPA §4", "anexo de campos v3"],
-    "independent_review": {"by": "auditor externo", "at": "2027-01-12", "result": "sin hallazgos bloqueantes"},
-    "decision": {"by": "Dirección de seguridad del cliente", "at": "2027-01-14", "channel": "acta"},
+    "independent_review": {"by": "auditor externo", "at": "2027-01-12", "contract_version": 3,
+                           "result": "sin hallazgos bloqueantes"},
+    "decision": {"by": "Dirección de seguridad del cliente", "at": "2027-01-14", "contract_version": 3,
+                 "channel": "acta"},
 }
 
 
@@ -43,7 +47,8 @@ class EnablementTest(unittest.TestCase):
         self.assertEqual(hybrid.active({}, TODAY), "on-prem-dedicado")
         missing = hybrid.enablement({"modality": "hibrido"}, TODAY)
         self.assertEqual(missing, ["need", "scope", "owner", "contract", "residency", "support", "incidents",
-                                   "export", "deletion", "agreements", "independent_review", "decision"])
+                                   "export", "deletion", "egress_monitor", "agreements", "independent_review",
+                                   "decision"])
 
     def test_a_complete_record_enables_the_hybrid_modality(self):
         self.assertEqual(hybrid.enablement(RECORD, TODAY), [])
@@ -51,7 +56,7 @@ class EnablementTest(unittest.TestCase):
 
     def test_managed_is_not_evaluated_here_and_stays_disabled(self):
         r = dict(RECORD, modality="gestionado")
-        self.assertEqual(hybrid.enablement(r, TODAY), ["modality (gestionado no se evalúa en esta entrega)"])
+        self.assertEqual(hybrid.enablement(r, TODAY), ["modality:managed_not_evaluated"])
         self.assertEqual(hybrid.active(r, TODAY), "on-prem-dedicado")
 
     def test_a_contract_without_fields_destinations_or_purpose_or_already_expired_is_named(self):
@@ -66,17 +71,33 @@ class EnablementTest(unittest.TestCase):
     def test_a_review_or_decision_dated_before_the_contract_need_is_not_valid(self):
         r = copy.deepcopy(RECORD)
         r["decision"]["at"] = "2027-01-09"
-        self.assertEqual(hybrid.enablement(r, TODAY), ["decision (anterior a la necesidad)"])
+        self.assertEqual(hybrid.enablement(r, TODAY), ["decision:before_need"])
+
+    def test_a_review_and_decision_of_another_contract_version_do_not_enable_the_new_one(self):
+        r = copy.deepcopy(RECORD)
+        r["contract"]["version"] = 4
+        self.assertEqual(hybrid.enablement(r, TODAY), ["independent_review:contract_version",
+                                                       "decision:contract_version"])
+
+    def test_without_an_external_egress_measure_the_record_is_incomplete(self):
+        self.assertEqual(hybrid.enablement(dict(RECORD, egress_monitor=" "), TODAY), ["egress_monitor"])
 
 
-def contracts(**over):
-    t2 = copy.deepcopy(CONTRACT)
-    t2.update(tenant_id="t2", version=1)
-    t2["flows"]["salud"]["destinations"] = ["otro.proveedor.example:443"]
-    cs = {"t1": copy.deepcopy(CONTRACT), "t2": t2}
-    for t, c in over.items():
-        cs[t].update(c)
-    return cs
+def records(t1_destinations=None, t2_destinations=("otro.proveedor.example:443",)):
+    """Expedientes de modalidad completos de t1 y t2, cada uno con su contrato de salida."""
+    out = {}
+    for tenant, version, dests in (("t1", 3, t1_destinations), ("t2", 1, t2_destinations)):
+        r = copy.deepcopy(RECORD)
+        r["contract"].update(tenant_id=tenant, version=version)
+        r["independent_review"]["contract_version"] = r["decision"]["contract_version"] = version
+        if dests:
+            r["contract"]["flows"]["salud"]["destinations"] = list(dests)
+        out[tenant] = r
+    return out
+
+
+def outbox(rs):
+    return hybrid.Outbox(rs.get, today=lambda: date.fromisoformat(TODAY))
 
 
 class Wire:
@@ -96,8 +117,8 @@ HEALTH = {"sensor_id": "s1", "state": "activo", "restarts": 0, "src_ip": "203.0.
 
 class OutboxTest(unittest.TestCase):
     def setUp(self):
-        self.cs = contracts()
-        self.ob = hybrid.Outbox(self.cs.get)
+        self.rs = records()
+        self.ob = outbox(self.rs)
 
     def test_only_the_contract_fields_leave_and_only_to_its_destinations(self):
         wire = Wire()
@@ -123,15 +144,26 @@ class OutboxTest(unittest.TestCase):
         self.assertEqual(wire.sent, [])
 
     def test_revoking_or_changing_the_contract_before_delivery_sends_nothing(self):
-        for change, reason in (({"revoked": True}, "contract_revoked"), ({"version": 4}, "contract_changed"),
-                               ({"expires": "2020-01-01"}, "contract_revoked")):
+        for change, reason in (({"revoked": True}, "contract_invalid"), ({"version": 4}, "contract_changed"),
+                               ({"expires": "2020-01-01"}, "contract_invalid")):
             wire = Wire()
             job = self.ob.enqueue("t1", "salud", HEALTH)
-            self.cs["t1"].update(change)
+            self.rs["t1"]["contract"].update(change)
             with self.assertRaisesRegex(hybrid.HybridError, f"^{reason}$"):
                 self.ob.deliver(job, "t1", wire)
             self.assertEqual(wire.sent, [])
-            self.cs["t1"] = copy.deepcopy(CONTRACT)
+            self.rs.update(t1=records()["t1"])
+
+    def test_without_a_complete_record_nothing_is_queued_or_sent_even_with_a_valid_contract(self):
+        rs = {"t1": {"modality": "hibrido", "contract": copy.deepcopy(CONTRACT)}}
+        with self.assertRaisesRegex(hybrid.HybridError, "^modality_disabled$"):
+            outbox(rs).enqueue("t1", "salud", HEALTH)
+        wire = Wire()
+        job = self.ob.enqueue("t1", "salud", HEALTH)
+        del self.rs["t1"]["decision"]
+        with self.assertRaisesRegex(hybrid.HybridError, "^modality_disabled$"):
+            self.ob.deliver(job, "t1", wire)
+        self.assertEqual(wire.sent, [])
 
     def test_a_flow_or_tenant_outside_the_contract_is_refused_at_enqueue(self):
         for tenant, flow, reason in (("t1", "eventos", "flow_not_allowed:eventos"), ("t9", "salud", "no_contract"),
@@ -147,6 +179,23 @@ class OutboxTest(unittest.TestCase):
         self.assertIsNone(e.exception.__cause__)
         self.assertEqual(self.ob.pending("t1"), [job["job_id"]])
         self.assertEqual(self.ob.pending("t2"), [])
+
+    def test_a_retry_after_a_partial_failure_only_goes_to_the_destinations_still_missing(self):
+        ob = outbox(records(t1_destinations=("a.example:443", "b.example:443")))
+        job = ob.enqueue("t1", "salud", HEALTH)
+        sent, down = [], ["b.example:443"]
+
+        def flaky(destination, payload):
+            if destination in down:
+                down.remove(destination)
+                raise OSError("caída")
+            sent.append(destination)
+
+        with self.assertRaisesRegex(hybrid.HybridError, "^send_failed$"):
+            ob.deliver(job, "t1", flaky)
+        ob.deliver(job, "t1", flaky)
+        self.assertEqual(sent, ["a.example:443", "b.example:443"])
+        self.assertEqual(ob.pending("t1"), [])
 
 
 class Receiver:
@@ -177,30 +226,39 @@ class Receiver:
         self.sock.close()
 
 
+def dead_destination():
+    s = socket.create_server(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return f"127.0.0.1:{port}"
+
+
 class MonitorTest(unittest.TestCase):
-    def test_an_external_receiver_sees_only_authorized_fields_and_destinations_even_on_errors(self):
-        rx = Receiver()
-        self.addCleanup(rx.close)
-        c = copy.deepcopy(CONTRACT)
-        c["flows"]["salud"]["destinations"] = [rx.destination]
-        ob = hybrid.Outbox({"t1": c}.get)
-        ob.deliver(ob.enqueue("t1", "salud", HEALTH), "t1", hybrid.tcp_send)
-        with self.assertRaises(hybrid.HybridError):
+    def test_external_receivers_see_only_authorized_fields_and_destinations_even_on_errors(self):
+        allowed, other = Receiver(), Receiver()   # el de t1 y el destino del contrato de salida de t2
+        self.addCleanup(allowed.close)
+        self.addCleanup(other.close)
+        dead = dead_destination()
+        rs = records(t1_destinations=(allowed.destination, dead), t2_destinations=(other.destination,))
+        ob = outbox(rs)
+        failed = ob.enqueue("t1", "salud", HEALTH)   # llega al primero y falla en el segundo destino
+        with self.assertRaisesRegex(hybrid.HybridError, "^send_failed$"):
+            ob.deliver(failed, "t1", hybrid.tcp_send)
+        with self.assertRaisesRegex(hybrid.HybridError, "^tenant_context$"):
             ob.deliver(ob.enqueue("t1", "salud", HEALTH), "t2", hybrid.tcp_send)
-        dead = socket.create_server(("127.0.0.1", 0))
-        port = dead.getsockname()[1]
-        dead.close()
-        c2 = copy.deepcopy(c)
-        c2["flows"]["salud"]["destinations"] = [f"127.0.0.1:{port}"]
-        ob2 = hybrid.Outbox({"t1": c2}.get)
-        with self.assertRaisesRegex(hybrid.HybridError, "send_failed"):
-            ob2.deliver(ob2.enqueue("t1", "salud", HEALTH), "t1", hybrid.tcp_send)
+        revoked = ob.enqueue("t1", "salud", HEALTH)
+        rs["t1"]["contract"]["revoked"] = True
+        with self.assertRaisesRegex(hybrid.HybridError, "^contract_invalid$"):
+            ob.deliver(revoked, "t1", hybrid.tcp_send)
         for _ in range(200):
-            if rx.seen:
+            if allowed.seen:
                 break
             threading.Event().wait(0.01)
-        self.assertEqual(len(rx.seen), 1)
-        self.assertEqual(hybrid.monitor(c, rx.seen), [])
+        threading.Event().wait(0.1)
+        self.assertEqual(len(allowed.seen), 1)
+        self.assertEqual(other.seen, [], "nada sale hacia el destino de otro tenant")
+        c = records(t1_destinations=(allowed.destination, dead))["t1"]["contract"]
+        self.assertEqual(hybrid.monitor(c, allowed.seen + other.seen), [])
 
     def test_the_monitor_names_unauthorized_destinations_fields_flows_and_tenants(self):
         ok = {"tenant_id": "t1", "flow": "salud", "contract_version": 3, "data": {"sensor_id": "s1"}}
@@ -211,10 +269,15 @@ class MonitorTest(unittest.TestCase):
             {"destination": "soporte.proveedor.example:443", "payload": json.dumps(dict(ok, flow="eventos"))},
             {"destination": "soporte.proveedor.example:443", "payload": json.dumps(dict(ok, tenant_id="t2"))},
             {"destination": "soporte.proveedor.example:443", "payload": "traza: sensor_id=s1"},
+            {"destination": "soporte.proveedor.example:443", "payload": json.dumps(dict(ok, secret="x"))},
+            {"destination": "soporte.proveedor.example:443", "payload": json.dumps(dict(ok, contract_version=99))},
+            {"destination": "soporte.proveedor.example:443",
+             "payload": json.dumps(dict(ok, data={"state": {"src_ip": "203.0.113.9"}}))},
         ]
         self.assertEqual(hybrid.monitor(CONTRACT, observed),
                          ["1: destination analytics.example:443", "2: field src_ip", "3: flow eventos",
-                          "4: tenant t2", "5: not_json"])
+                          "4: tenant t2", "5: not_json", "6: envelope secret", "7: contract_version 99",
+                          "8: nested state"])
 
 
 @unittest.skipIf(hybrid.AESGCM is None, "sin cryptography")
@@ -248,7 +311,9 @@ class VaultTest(unittest.TestCase):
         self.v.withdraw("t1")
         self.assertEqual(self.v.read("t1"), [])
         self.assertEqual(len(self.v.read("t2")), 1)
-        for call in (lambda: self.v.put("t1", {"a": 1}), lambda: self.v.restore("t1", blob, self.keys["t1"])):
+        restarted = hybrid.Vault(withdrawn=self.v.withdrawn)   # otra instancia del proveedor, mismo registro
+        for call in (lambda: self.v.put("t1", {"a": 1}), lambda: self.v.restore("t1", blob, self.keys["t1"]),
+                     lambda: restarted.restore("t1", blob, self.keys["t1"])):
             with self.assertRaisesRegex(hybrid.HybridError, "^withdrawn$"):
                 call()
 
@@ -273,4 +338,4 @@ class CommandLineTest(unittest.TestCase):
         (d / "bad.json").write_text("{")
         bad = self.run_cli("monitor", str(d / "bad.json"), str(d / "obs.jsonl"))
         self.assertEqual(bad.returncode, 2)
-        self.assertTrue(bad.stderr.startswith("rechazado: "), bad.stderr)
+        self.assertEqual(bad.stderr.strip(), "rechazado: bad_input")
