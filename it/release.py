@@ -56,6 +56,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Lo que se entrega: sensor, agente, consola (gestión, colector, vistas, casos), plugins, perfiles, verificador
 # y guías. Nunca tests, claves ni cachés.
 INCLUDE = ("it/*.py", "it/manifest.json", "it/matrix.example.json", "it/requirements.txt", "it/README.md",
+           "it/Containerfile",
            "it/plugins/*/*", "contracts/it-v1/**/*", "docs/it-containment.md", "GLOSSARY.md")
 REQUIREMENTS, LICENSES = "it/requirements.txt", "it/licenses.json"
 CHANNELS = ("candidata", "release")

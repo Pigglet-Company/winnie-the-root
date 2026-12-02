@@ -6,11 +6,14 @@
 #   3) en un espacio de red vacío (sólo loopback, sin rutas): venv nuevo, pip --no-index --require-hashes
 #      desde el bundle e importa colector, almacén y retención. Sin red, cualquier conexión fallaría: que
 #      termine demuestra que la instalación no la necesita.
+#   4) con --oci: imagen desde el bundle extraído con docker build --network none (base fijada por digest)
+#      y arranque con --network none; imprime el digest con el que se despliega.
 # PYTHON debe tener instaladas las dependencias de it/requirements.txt (el build lee su cierre).
 # Medir conexiones en una VM con la WAN bloqueada y contadores externos sigue siendo un paso humano.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PY="${PYTHON:-python3}"
+OCI=0; [ "${1:-}" = --oci ] && OCI=1
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 
@@ -48,4 +51,12 @@ fi
   "$VENV/bin/python" -c "import collector, store, retention; print(\"[offline]   instalada sin red; esquema de consola\", store.CONSOLE_SCHEMA)"
 '
 [ "${NETLESS[0]}" = sudo ] && sudo -n chown -R "$(id -u):$(id -g)" "$WORK"
+if [ "$OCI" = 1 ]; then
+  echo "[offline] 4/4 imagen OCI sin red"
+  docker build -q --network none -f "$BUNDLE/it/Containerfile" -t winnie-it:offline-check "$BUNDLE" >/dev/null
+  docker run --rm --network none --read-only winnie-it:offline-check \
+    -c "import collector, store, retention; print('[offline]   imagen arrancada sin red; esquema de consola', store.CONSOLE_SCHEMA)"
+  echo "[offline]   digest: $(docker image inspect --format '{{.Id}}' winnie-it:offline-check)"
+  docker image rm -f winnie-it:offline-check >/dev/null
+fi
 echo "[offline] OK"
