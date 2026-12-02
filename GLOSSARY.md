@@ -364,3 +364,38 @@ _Avoid_: copia externa (a secas)
 **Paquete parcial**:
 Una exportación que declara los originales del caso que ya no contiene, con su motivo; cada ausencia declarada es una salvedad de cobertura, no un fallo.
 _Avoid_: paquete incompleto, paquete truncado
+
+## Piloto y promoción
+
+**Preacuerdo del piloto**:
+Lo que cliente y producto fijan antes de medir: caso de uso, segmento donde se espera actividad excepcional, escáneres previstos, población, operadores, ventanas, datos permitidos, método de comparación, responsables y forma de parar.
+_Avoid_: plan de pruebas, contrato del piloto
+
+**Caso de uso IT**:
+La situación del cliente que el piloto quiere resolver, por ejemplo una credencial denegada en el señuelo de la intranet. No es un caso: no tiene corte ni originales.
+_Avoid_: caso (a secas), caso IT
+
+**Escenario de triage**:
+Una situación comparable que los operadores investigan en el piloto para medir el triage. Se elige por pares para que la mitad se resuelva con cada brazo.
+_Avoid_: caso (a secas), ejercicio
+
+**Brazo**:
+La forma de investigar un escenario de triage: con los logs o con la consola. Cada escenario pasa por los dos brazos, con operadores distintos.
+_Avoid_: grupo, variante
+
+**Adjudicación ciega**:
+La revisión del resultado de cada tarea de triage por alguien que no sabe con qué brazo ni qué operador la hizo.
+_Avoid_: corrección, evaluación
+
+**Ejercicio PSIRT**:
+El ensayo del titular y el suplente del PSIRT, desde la recepción de la vulnerabilidad hasta el informe final, contra los plazos del CRA. Cada envío lleva su acuse.
+_Avoid_: simulacro (a secas), tabletop
+
+**Supuesto notificable**:
+Lo que activa los avisos del CRA: una vulnerabilidad explotada activamente o un incidente grave. Si un supuesto aplica lo decide su responsable, a la fecha de la release.
+_Avoid_: incidente (es del colector), escenario
+
+**Acta de piloto**:
+La constancia de la decisión sobre la versión pilotada: lo observado, los objetivos acordados, lo pendiente y la decisión (promover, corregir y repetir, o suspender). Sin todos los datos, la promoción queda pendiente. La firman el cliente y los responsables.
+_Avoid_: informe del piloto, benchmark
+

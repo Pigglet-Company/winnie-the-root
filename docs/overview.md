@@ -8,11 +8,13 @@ arrancarlo, saber qué debería ver y qué falta todavía. Los detalles técnico
 > apiladas de W05 (cortes 1–3: contabilidad exacta por fuente, identidad por ocurrencia, estado de cada
 > subida y pérdida del señuelo web declarada).
 > Además, las PR apiladas del piloto IT: H01 (cortes 1–3) y H02 (cortes 1–5: identidad y revocación,
-> gestión con MFA, perfil firmado, plugins aislados y contención exterior del sensor), H03 (cortes a–d) y
+> gestión con MFA, perfil firmado, plugins aislados y contención exterior del sensor), H03 (cortes a–d),
 > H04 (cortes a–d: contrato de plugin firmado y banner como segundo protocolo; bundle firmado con SBOM,
 > licencias, procedencia, raíz offline y veto; actualización por anillos con vuelta automática, reversión
 > sólo a versiones permitidas, fin de soporte y retirada; instalación sin red, imagen OCI, esquema de la
-> consola, acta de restauración y guía de soporte offline).
+> consola, acta de restauración y guía de soporte offline) y H05 (instrumentación del piloto: preacuerdo,
+> triage contrabalanceado con adjudicación ciega, mediciones con su incertidumbre, ejercicio PSIRT y acta de
+> piloto; el piloto real y sus firmas son del cliente).
 > Actualizado el 02-12-2026.
 > Si este bloque no coincide con el último trabajo cerrado, la guía está desactualizada.
 
@@ -169,6 +171,7 @@ prueba que documenta a propósito una carencia conocida (ver §5).
 | Piloto IT: cada versión sale como un bundle firmado con la lista de todo lo que contiene (SBOM), de dónde sale (commit) y la decisión de licencia de cada componente. No sale si falta una decisión o una dependencia tiene una vulnerabilidad conocida, y una versión vetada o firmada con una clave revocada se rechaza | `it/release.py verify` y [acceptance/H04](../acceptance/H04/README.md) | Verificado por pruebas automáticas (H04b, en PR). Las decisiones de licencia están pendientes de sus responsables: hoy sólo puede salir como candidata |
 | Piloto IT: una versión nueva se instala primero en un sensor canario y avanza por grupos si sigue sano; si no arranca, el sensor vuelve solo a la anterior sin perder lo que tenía pendiente de enviar. Sólo se puede volver a versiones permitidas (no vetadas, con soporte y compatibles con los datos), y al retirar un sensor se borran sus claves privadas | `it/update.py` y [acceptance/H04](../acceptance/H04/README.md) | Verificado por pruebas automáticas (H04c, en PR). Falta hacerlo en las dos máquinas limpias con un segundo operador, que hace una persona |
 | Piloto IT: un cliente que no permite ninguna conexión al proveedor puede instalar y actualizar desde el bundle firmado, sin red, también como imagen de contenedor; una prueba automática cuenta lo que intenta salir durante instalación, error, investigación, exportación y actualización (cero). Restaurar una copia deja un acta y sólo se hace en una consola que entiende sus datos | [docs/it-offline-support.md](it-offline-support.md) y [acceptance/H04](../acceptance/H04/README.md) | Verificado por pruebas automáticas (H04d, en PR). Falta medirlo desde fuera con la WAN bloqueada en las dos máquinas limpias y restaurar con las claves propias del cliente, que hacen personas |
+| Piloto IT: el piloto con un cliente se mide con herramientas del propio bundle. Se comprueba que el acuerdo previo está completo, se reparten los escenarios de triage entre logs y consola de forma equilibrada y sin que quien adjudica los resultados sepa cuál usó cada uno, y cada medida sale con su margen de error o como «pendiente» con cuántas observaciones más hacen falta. Los datos sintéticos o de fuera de las ventanas acordadas no cuentan, y los resultados sólo valen para ese cliente, perfil y topología. También se comprueba el ejercicio PSIRT (el ensayo del equipo de respuesta a vulnerabilidades) contra los plazos legales de 24 h y 72 h, y se redacta el acta: no permite promover la versión si falta algún dato | `python3 it/pilot.py …` ([acceptance/H05](../acceptance/H05/README.md)) | Verificado por pruebas (H05). El piloto real, el ensayo con el equipo real y las firmas son del cliente: pendientes |
 
 ## 5. Problemas conocidos del estado actual
 
@@ -190,7 +193,7 @@ El contrato completo está en [design.md](design.md). Resumen:
 | **Contención** | W04 ✔ | Cada servicio escribe solo en su sitio, con cuotas; un señuelo comprometido no contamina a los demás |
 | **Contabilidad** | W05 (cortes 1–3 en PR) | Recuentos exactos de eventos por fuente: se sabe si se perdió algo |
 | **Entrega académica (TFM)** | W06 | Una segunda persona produce una interacción ficticia, la sigue hasta el panel y explica la clasificación y cualquier hueco |
-| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03 (cortes a–d en PR), H04 (cortes a–d en PR), H05 | Sensores con identidad propia, consola para el SOC, exportaciones verificables offline, instalación y actualización firmadas, piloto con un cliente |
+| **Piloto en red IT** | H01 (cortes 1–3 en PR), H02 (cortes 1–5 en PR), H03 (cortes a–d en PR), H04 (cortes a–d en PR), H05 (instrumentación en PR; piloto con el cliente pendiente) | Sensores con identidad propia, consola para el SOC, exportaciones verificables offline, instalación y actualización firmadas, piloto con un cliente |
 | **Producto comercial** | Cierre H05 | Versión on-prem soportada que un cliente puede instalar, operar, actualizar y retirar |
 | **Opcionales** | H06, H07 | Analítica con ML y modalidades gestionada/híbrida/OT, cada una con su propia puerta de aprobación |
 

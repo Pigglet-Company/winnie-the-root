@@ -77,6 +77,13 @@ imagen OCI con la base fijada por digest (que `--oci-base` mete en el bundle), s
 la regla de expandir → escribir → contraer; `retention.py restore` sólo carga copias de un esquema que lee y
 deja el **acta de restauración**. Guía para el cliente sin salida: [docs/it-offline-support.md](../docs/it-offline-support.md).
 
+Piloto (`pilot.py`; H05): comprueba el preacuerdo, asigna el triage con logs y con consola de forma
+contrabalanceada con códigos para adjudicar a ciegas, resume las observaciones de clase en vivo dentro de las
+ventanas (cuantiles con su intervalo, o pendientes con el n que haría falta; la carga por sensor y protocolo; el
+triage por brazo; lo sintético no cuenta), comprueba el ejercicio PSIRT con
+los plazos del art. 14 CRA y deja el acta de piloto en borrador, con la promoción pendiente si falta algún
+dato. Ficheros y pruebas: [acceptance/H05](../acceptance/H05/README.md).
+
 Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
 conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte
 de su vNIC y la sonda que, desde una VM controlada, comprueba que sólo alcanza el buzón en IPv4 e IPv6. `containment.py observe` lee los contadores
