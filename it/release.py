@@ -394,7 +394,7 @@ COMPAT_KINDS = ("queue", "console")
 
 def _compat(src: Path) -> dict[str, Any]:
     """Esquemas de datos que esta versión escribe y sabe leer, tomados del árbol sin ejecutarlo:
-    la cola del sensor (it/agent.py) y la base de la consola (it/store.py)."""
+    la cola del sensor (it/agent.py) y la consola (it/store.py)."""
     compat = {}
     for kind, module, prefix in (("queue", "agent", "QUEUE"), ("console", "store", "CONSOLE")):
         names, consts = (f"{prefix}_SCHEMA", f"{prefix}_READS"), {}
@@ -434,6 +434,39 @@ def _wheels(directory: Path, components: dict[str, Component]) -> dict[str, byte
     return files
 
 
+CONTAINERFILE = "it/Containerfile"
+BASE_REF = re.compile(r"^ARG BASE=(([a-z0-9./-]+):([A-Za-z0-9._-]+)@sha256:[0-9a-f]{64})$", re.M)
+
+
+def _oci_base(src: Path, archive: Path, decisions: dict[str, Any], channel: str) -> tuple[bytes, dict[str, Any]]:
+    """La imagen base que fija el Containerfile, guardada con `docker save`, para construir la imagen sin
+    registro: el archivo debe llevar su etiqueta y, como todo lo que se redistribuye, una decisión de licencia
+    (la clave es la referencia con su digest; pendiente sólo sale como candidata)."""
+    m = BASE_REF.search((src / CONTAINERFILE).read_text())
+    if m is None:
+        raise ReleaseError("oci_base_unpinned")
+    ref, tag = m.group(1), f"{m.group(2)}:{m.group(3)}"
+    data = Path(archive).read_bytes()
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            member = t.extractfile("manifest.json")
+            images = json.loads(member.read()) if member else []
+    except (tarfile.TarError, KeyError, ValueError):
+        images = []
+    if not any(tag in (i.get("RepoTags") or []) for i in images if isinstance(i, dict)):
+        raise ReleaseError("oci_base_mismatch")
+    d = decisions["components"].get(ref)
+    if d is None:
+        raise ReleaseError(f"license_undeclared:{ref}")
+    if d.get("status") not in STATUSES or not d.get("license") or not d.get("distribution"):
+        raise ReleaseError(f"bad_decision:{ref}")
+    if _resolved(d) and not (d.get("decided_by") and d.get("date")):
+        raise ReleaseError(f"license_unsigned:{ref}")
+    if channel == "release" and not _resolved(d):
+        raise ReleaseError(f"license_pending:{ref}")
+    return data, {"ref": ref, "sha256": _sha256(data), "license": d["status"], "decides": d.get("decides")}
+
+
 class Built(NamedTuple):
     bundle: Path
     release: Path
@@ -441,7 +474,7 @@ class Built(NamedTuple):
 
 def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Path,
           advisories: Optional[list[dict[str, Any]]] = None, env: Optional[dict[str, str]] = None,
-          wheels: Optional[Path] = None) -> Built:
+          wheels: Optional[Path] = None, oci_base: Optional[Path] = None) -> Built:
     if not VERSION.match(version):
         raise ReleaseError("bad_version")
     if channel not in CHANNELS:
@@ -459,17 +492,21 @@ def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Pa
     advisories_result = advisory_gate(components, advisories, channel)
     if channel == "release" and wheels is None:
         raise ReleaseError("no_wheels")            # una release se instala sin red
+    base = _oci_base(src, oci_base, decisions, channel) if oci_base is not None else None
 
     files = _payload(src, _tracked(src))
     files[LICENSES] = (src / LICENSES).read_bytes()
     sbom = _spdx(version, components, licensed, files, decisions.get("not_distributed", {}), created)
     if wheels is not None:                         # de terceros: constan en el SBOM como paquetes, no como ficheros
         files |= _wheels(Path(wheels), components)
+    if base is not None:
+        files["oci/base.tar"] = base[0]
     provenance = {
         "buildType": "winnie-it/release@1", "builder": {"id": "it/release.py", "python": platform.python_version(),
                                                          "platform": sys.platform},
         "source": {"commit": commit, "dirty": dirty, "committed_at": created},
         "version": version, "channel": channel, "offline": wheels is not None,
+        "oci_base": base[1] if base else None,
         "materials": {p: _sha256((src / p).read_bytes()) for p in (REQUIREMENTS, LICENSES)}
         | {"advisories": _sha256(canonical(advisories)) if advisories is not None else None},
         "gates": {"licenses": "resueltas" if all(_resolved(d) for d in licensed) else "pendientes declaradas",
@@ -667,6 +704,8 @@ def main() -> None:
     b.add_argument("--key", required=True, help="clave privada de release delegada")
     b.add_argument("--advisories", help="boletín offline de vulnerabilidades (JSON)")
     b.add_argument("--out", required=True)
+    b.add_argument("--oci-base", help="imagen base del Containerfile guardada con docker save, para construir "
+                   "la imagen OCI sin registro (exige su decisión de licencia)")
     b.add_argument("--wheels", help="directorio con un wheel por componente del cierre (pip download); "
                                     "obligatorio en el canal release")
     v = sub.add_parser("verify", help="verifica una release frente a la raíz y trust.json")
@@ -706,7 +745,8 @@ def main() -> None:
         elif a.cmd == "build":
             adv = json.loads(Path(a.advisories).read_text()) if a.advisories else None
             built = build(Path(a.src), a.version, a.channel, _private(a.key), Path(a.out), adv,
-                          wheels=Path(a.wheels) if a.wheels else None)
+                          wheels=Path(a.wheels) if a.wheels else None,
+                          oci_base=Path(a.oci_base) if a.oci_base else None)
             print(f"{built.bundle}\n{built.release}")
         elif a.cmd == "plugin-key":
             key = plugin_key(load_public(a.root), json.loads(Path(a.trust).read_text()))

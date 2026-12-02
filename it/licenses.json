@@ -95,6 +95,14 @@
       "distribution": "instalado por el operador con pip y hashes; sólo con Python < 3.13 (dependencia de psycopg)",
       "status": "pendiente",
       "decides": "responsable de licencias"
+    },
+    "python:3.12.8-slim-bookworm@sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0": {
+      "origin": "tercero",
+      "license": "NOASSERTION (Debian bookworm y CPython 3.12.8: PSF-2.0, GPL, LGPL y otras por paquete)",
+      "distribution": "sólo con --oci-base: imagen base del Containerfile dentro del bundle (oci/base.tar), para construir sin registro",
+      "notices": "redistribuir una imagen Debian obliga a ofrecer las fuentes de los paquetes GPL que contiene",
+      "status": "pendiente",
+      "decides": "responsable de licencias"
     }
   },
   "not_distributed": {

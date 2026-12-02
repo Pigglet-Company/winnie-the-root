@@ -12,7 +12,7 @@ no tiene telemetría, comprobación de licencia ni de actualizaciones, crash rep
 | Bundle `winnie-it-<versión>.tar.gz` + declaración firmada | Soporte físico o transferencia controlada | `release.py verify` frente a la raíz y el documento de confianza |
 | Documento de confianza (`delegate`, `revoke`, `veto`, `eol`) | Igual que el bundle, en cada entrega | Lo firma la raíz; `verify` y `update.py` lo aplican |
 | Wheels y `requirements.lock` | Dentro del bundle firmado | `pip --require-hashes` exige la huella de cada wheel |
-| Imagen OCI (opcional) | Se construye en el cliente desde el bundle | La base va fijada por digest; se despliega por el digest resultante |
+| Imagen base OCI (opcional, `oci/base.tar`) | Dentro del bundle firmado | La cubre la firma; el Containerfile la fija por digest. La imagen se construye en el cliente y se despliega por su identificador |
 
 Una actualización saliente del proveedor nunca abre acceso entrante al cliente.
 
@@ -28,9 +28,10 @@ python3 -m venv /opt/winnie/venv          # el Python de provenance.json (builde
 Con contenedores, desde el bundle extraído:
 
 ```sh
-docker build --network none -f it/Containerfile -t winnie-it .
-docker image inspect --format '{{.Id}}' winnie-it      # digest con el que se despliega y se registra
-docker run --network none --read-only winnie-it@sha256:<digest> sensor.py run …
+docker load -i oci/base.tar
+docker build --pull=false --network none --build-arg BASE=python:3.12.8-slim-bookworm -f it/Containerfile -t winnie-it .
+docker image inspect --format '{{.Id}}' winnie-it      # identificador (sha256) que se registra y se despliega
+docker run --network none --read-only sha256:<identificador> sensor.py run …
 ```
 
 Las actualizaciones siguen el mismo camino y se aplican con `update.py install` (anillos, salud, vuelta
@@ -56,7 +57,7 @@ verify` funcionan sin red.
 
 | Prueba | Dónde | Qué demuestra |
 |---|---|---|
-| `tests/check_it_offline_install.sh --oci` | CI en cada PR | Instalación desde el bundle en un espacio de red sin salida, con un contador nftables que exige **0 paquetes** hacia fuera (y 0 consultas DNS) por fase: instalación, error, investigación, export y actualización. La imagen se construye y arranca con `--network none`. |
+| `tests/check_it_offline_install.sh --oci` | CI en cada PR | Instalación desde el bundle en un espacio de red sin salida, con un contador nftables que exige **0 paquetes** hacia fuera (y 0 consultas DNS) por fase: instalación, error, investigación, export y actualización, con las suites sobre el código del bundle. La imagen se construye sin la base en el almacén local (la carga del bundle), sin registro ni red, y arranca sin red. |
 | Medición externa con la WAN bloqueada | VM del cliente o del laboratorio, a mano | Lo mismo con contadores **externos** al host (pasarela o hipervisor). **Pendiente**: humano, con autorización de red. |
 
 La prueba de CI cuenta en el propio host: un host comprometido podría ocultar su tráfico, y por eso la

@@ -125,10 +125,6 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(store.verify_receipt(self.store.public_key(), rec))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipIf(store is None or fresh_db() is None, "sin PostgreSQL o dependencias del colector")
 class ConsoleSchemaTest(unittest.TestCase):
     """Esquema de la consola (H04d; diseño §12, Consola: expandir→leer ambas→contraer)."""
@@ -156,3 +152,7 @@ class ConsoleSchemaTest(unittest.TestCase):
             self.assertEqual(store.console_schema(c), 1)
         with psycopg.connect(fresh_db()) as c:
             self.assertEqual(store.console_schema(c), 0, "consola vacía")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,7 +36,7 @@ COLLECTOR_PRODUCER = {"producer": "winnie-it-collector", "version": contract.SCH
                       "config_ref": None}
 TTL = timedelta(days=7)   # valor del fixture IT; el responsable aprueba el real (diseño, «Custodia y privacidad»)
 
-# Esquema de la base de la consola: el que escribe esta versión y el rango que sabe leer. Como en la cola
+# Esquema de la consola: el que escribe esta versión y el rango que sabe leer. Como en la cola
 # (agent.QUEUE_SCHEMA), un cambio va en tres versiones: expandir, escribir el nuevo, contraer.
 CONSOLE_SCHEMA = 1
 CONSOLE_READS = (1, 1)
@@ -47,7 +47,7 @@ class ConsoleSchemaError(RuntimeError):
 
 
 def console_schema(c: psycopg.Connection) -> int:
-    """Esquema de la base: 0 si está vacía; 1 si es anterior al registro de esquema (H04d)."""
+    """Esquema de la consola: 0 si no tiene datos; 1 si es anterior al registro de esquema (H04d)."""
     if c.execute("SELECT to_regclass('schema_meta')").fetchone()[0]:
         row = c.execute("SELECT version FROM schema_meta").fetchone()
         if row:
