@@ -145,9 +145,10 @@ class SupervisorTest(unittest.TestCase):
         sup = self.supervisor(root)
         sup.apply(self.profile())
         self.assertTrue(wait(lambda: sup.status()["banner"]["state"] == "activo"))
-        conns = [socket.create_connection(("127.0.0.1", self.banner), timeout=3) for _ in range(12)]
+        clients = 12
+        conns = [socket.create_connection(("127.0.0.1", self.banner), timeout=3) for _ in range(clients)]
         try:
-            self.assertEqual([c.recv(64) for c in conns], [b"220 servicio listo\r\n"] * 12,
+            self.assertEqual([c.recv(64) for c in conns], [b"220 servicio listo\r\n"] * clients,
                              "cada conexión tiene su hilo dentro del límite de memoria del paquete")
         finally:
             for c in conns:
