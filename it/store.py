@@ -36,7 +36,29 @@ COLLECTOR_PRODUCER = {"producer": "winnie-it-collector", "version": contract.SCH
                       "config_ref": None}
 TTL = timedelta(days=7)   # valor del fixture IT; el responsable aprueba el real (diseño, «Custodia y privacidad»)
 
+# Esquema de la consola: el que escribe esta versión y el rango que sabe leer. Como en la cola
+# (agent.QUEUE_SCHEMA), un cambio va en tres versiones: expandir, escribir el nuevo, contraer.
+CONSOLE_SCHEMA = 1
+CONSOLE_READS = (1, 1)
+
+
+class ConsoleSchemaError(RuntimeError):
+    """La base la escribió una versión cuyo esquema ésta no sabe leer."""
+
+
+def console_schema(c: psycopg.Connection) -> int:
+    """Esquema de la consola: 0 si no tiene datos; 1 si es anterior al registro de esquema (H04d)."""
+    if c.execute("SELECT to_regclass('schema_meta')").fetchone()[0]:
+        row = c.execute("SELECT version FROM schema_meta").fetchone()
+        if row:
+            return row[0]
+    return 1 if c.execute("SELECT to_regclass('originals')").fetchone()[0] else 0
+
+
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_meta (
+  one boolean PRIMARY KEY DEFAULT true CHECK (one), version integer NOT NULL
+);
 CREATE TABLE IF NOT EXISTS originals (
   tenant_id text NOT NULL, event_id text NOT NULL, sensor_id text NOT NULL,
   boot_id text NOT NULL, sequence bigint NOT NULL, kind text NOT NULL,
@@ -172,8 +194,15 @@ class Store:
         return psycopg.connect(self.dsn, autocommit=True)
 
     def migrate(self) -> None:
-        with self.connect() as c:
+        with self.connect() as c, c.transaction():
+            c.execute("SELECT pg_advisory_xact_lock(4064)")   # dos arranques a la vez no se pisan
+            found = console_schema(c)
+            if found and not CONSOLE_READS[0] <= found <= CONSOLE_READS[1]:
+                raise ConsoleSchemaError(f"console_schema:{found}")
             c.execute(SCHEMA)
+            c.execute("""INSERT INTO schema_meta (version) VALUES (%(v)s)
+                         ON CONFLICT (one) DO UPDATE SET version = greatest(schema_meta.version, %(v)s)""",
+                      {"v": max(found, CONSOLE_SCHEMA)})
 
     def public_key(self) -> Ed25519PublicKey:
         return self.key.public_key()

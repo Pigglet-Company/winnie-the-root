@@ -56,7 +56,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # Lo que se entrega: sensor, agente, consola (gestión, colector, vistas, casos), plugins, perfiles, verificador
 # y guías. Nunca tests, claves ni cachés.
 INCLUDE = ("it/*.py", "it/manifest.json", "it/matrix.example.json", "it/requirements.txt", "it/README.md",
-           "it/plugins/*/*", "contracts/it-v1/**/*", "docs/it-containment.md", "GLOSSARY.md")
+           "it/Containerfile",
+           "it/plugins/*/*", "contracts/it-v1/**/*", "docs/it-containment.md",
+           "docs/it-offline-support.md", "GLOSSARY.md")
 REQUIREMENTS, LICENSES = "it/requirements.txt", "it/licenses.json"
 CHANNELS = ("candidata", "release")
 VERSION = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$")
@@ -387,17 +389,82 @@ def _tar(prefix: str, files: dict[str, bytes], mtime: int) -> bytes:
     return gzip.compress(raw.getvalue(), mtime=0)
 
 
+COMPAT_KINDS = ("queue", "console")
+
+
 def _compat(src: Path) -> dict[str, Any]:
-    """Esquemas de datos que esta versión escribe y sabe leer, tomados del árbol sin ejecutarlo."""
-    consts = {}
-    for node in ast.parse((src / "it/agent.py").read_text()).body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            if node.targets[0].id in ("QUEUE_SCHEMA", "QUEUE_READS"):
-                consts[node.targets[0].id] = ast.literal_eval(node.value)
-    reads = consts.get("QUEUE_READS", (0, -1))
-    if set(consts) != {"QUEUE_SCHEMA", "QUEUE_READS"} or not reads[0] <= consts["QUEUE_SCHEMA"] <= reads[1]:
-        raise ReleaseError("bad_compat")
-    return {"queue": {"writes": consts["QUEUE_SCHEMA"], "reads": list(consts["QUEUE_READS"])}}
+    """Esquemas de datos que esta versión escribe y sabe leer, tomados del árbol sin ejecutarlo:
+    la cola del sensor (it/agent.py) y la consola (it/store.py)."""
+    compat = {}
+    for kind, module, prefix in (("queue", "agent", "QUEUE"), ("console", "store", "CONSOLE")):
+        names, consts = (f"{prefix}_SCHEMA", f"{prefix}_READS"), {}
+        for node in ast.parse((src / f"it/{module}.py").read_text()).body:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if node.targets[0].id in names:
+                    consts[node.targets[0].id] = ast.literal_eval(node.value)
+        writes, reads = consts.get(names[0]), consts.get(names[1], (0, -1))
+        if set(consts) != set(names) or not reads[0] <= writes <= reads[1]:
+            raise ReleaseError("bad_compat")
+        compat[kind] = {"writes": writes, "reads": list(reads)}
+    return compat
+
+
+WHEEL = re.compile(r"^([A-Za-z0-9_.]+)-([^-]+)(?:-\d[^-]*)?-[^-]+-[^-]+-[^-]+\.whl$")
+
+
+def _wheels(directory: Path, components: dict[str, Component]) -> dict[str, bytes]:
+    """Los wheels del cierre para instalar sin red y `requirements.lock` con su huella: sólo los de cada
+    componente en su versión fijada, todos presentes y nada más."""
+    wanted = {n: c.version for n, c in components.items() if n != NAME}
+    files: dict[str, bytes] = {}
+    hashes: dict[str, list[str]] = {}
+    for f in sorted(directory.iterdir()):
+        m = WHEEL.match(f.name)
+        if not (f.is_file() and not f.is_symlink() and m and wanted.get(_norm(m.group(1))) == m.group(2)):
+            raise ReleaseError(f"wheel_unexpected:{f.name}")
+        files[f"wheels/{f.name}"] = f.read_bytes()
+        hashes.setdefault(_norm(m.group(1)), []).append(_sha256(files[f"wheels/{f.name}"]))
+    lock = []
+    for name in sorted(wanted):
+        if name not in hashes:
+            raise ReleaseError(f"wheel_missing:{name}")
+        lock.append(f"{name}=={wanted[name]} " + " ".join(f"--hash=sha256:{h}" for h in hashes[name]))
+    files["requirements.lock"] = ("# pip install --no-index --find-links wheels --require-hashes -r requirements.lock\n"
+                                  + "\n".join(lock) + "\n").encode()
+    return files
+
+
+CONTAINERFILE = "it/Containerfile"
+BASE_REF = re.compile(r"^ARG BASE=(([a-z0-9./-]+):([A-Za-z0-9._-]+)@sha256:[0-9a-f]{64})$", re.M)
+
+
+def _oci_base(src: Path, archive: Path, decisions: dict[str, Any], channel: str) -> tuple[bytes, dict[str, Any]]:
+    """La imagen base que fija el Containerfile, guardada con `docker save`, para construir la imagen sin
+    registro: el archivo debe llevar su etiqueta y, como todo lo que se redistribuye, una decisión de licencia
+    (la clave es la referencia con su digest; pendiente sólo sale como candidata)."""
+    m = BASE_REF.search((src / CONTAINERFILE).read_text())
+    if m is None:
+        raise ReleaseError("oci_base_unpinned")
+    ref, tag = m.group(1), f"{m.group(2)}:{m.group(3)}"
+    data = Path(archive).read_bytes()
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as t:
+            member = t.extractfile("manifest.json")
+            images = json.loads(member.read()) if member else []
+    except (tarfile.TarError, KeyError, ValueError):
+        images = []
+    if not any(tag in (i.get("RepoTags") or []) for i in images if isinstance(i, dict)):
+        raise ReleaseError("oci_base_mismatch")
+    d = decisions["components"].get(ref)
+    if d is None:
+        raise ReleaseError(f"license_undeclared:{ref}")
+    if d.get("status") not in STATUSES or not d.get("license") or not d.get("distribution"):
+        raise ReleaseError(f"bad_decision:{ref}")
+    if _resolved(d) and not (d.get("decided_by") and d.get("date")):
+        raise ReleaseError(f"license_unsigned:{ref}")
+    if channel == "release" and not _resolved(d):
+        raise ReleaseError(f"license_pending:{ref}")
+    return data, {"ref": ref, "sha256": _sha256(data), "license": d["status"], "decides": d.get("decides")}
 
 
 class Built(NamedTuple):
@@ -406,7 +473,8 @@ class Built(NamedTuple):
 
 
 def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Path,
-          advisories: Optional[list[dict[str, Any]]] = None, env: Optional[dict[str, str]] = None) -> Built:
+          advisories: Optional[list[dict[str, Any]]] = None, env: Optional[dict[str, str]] = None,
+          wheels: Optional[Path] = None, oci_base: Optional[Path] = None) -> Built:
     if not VERSION.match(version):
         raise ReleaseError("bad_version")
     if channel not in CHANNELS:
@@ -422,15 +490,23 @@ def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Pa
     components = {NAME: Component(NAME, version, "NOASSERTION", (), True)} | closure(src / REQUIREMENTS, env)
     licensed = license_gate(components, decisions, channel)
     advisories_result = advisory_gate(components, advisories, channel)
+    if channel == "release" and wheels is None:
+        raise ReleaseError("no_wheels")            # una release se instala sin red
+    base = _oci_base(src, oci_base, decisions, channel) if oci_base is not None else None
 
     files = _payload(src, _tracked(src))
     files[LICENSES] = (src / LICENSES).read_bytes()
     sbom = _spdx(version, components, licensed, files, decisions.get("not_distributed", {}), created)
+    if wheels is not None:                         # de terceros: constan en el SBOM como paquetes, no como ficheros
+        files |= _wheels(Path(wheels), components)
+    if base is not None:
+        files["oci/base.tar"] = base[0]
     provenance = {
         "buildType": "winnie-it/release@1", "builder": {"id": "it/release.py", "python": platform.python_version(),
                                                          "platform": sys.platform},
         "source": {"commit": commit, "dirty": dirty, "committed_at": created},
-        "version": version, "channel": channel,
+        "version": version, "channel": channel, "offline": wheels is not None,
+        "oci_base": base[1] if base else None,
         "materials": {p: _sha256((src / p).read_bytes()) for p in (REQUIREMENTS, LICENSES)}
         | {"advisories": _sha256(canonical(advisories)) if advisories is not None else None},
         "gates": {"licenses": "resueltas" if all(_resolved(d) for d in licensed) else "pendientes declaradas",
@@ -566,8 +642,8 @@ def verify(release: Path, root: Ed25519PublicKey, trust: dict[str, Any], min_ser
     for name, field in (("sbom.spdx.json", "sbom_sha256"), ("provenance.json", "provenance_sha256")):
         if _sha256(members.get(prefix + name, b"")) != statement[field]:
             raise ReleaseError("bundle_mismatch")
-    # Las releases anteriores a H04c no declaran compatibilidad: su agente escribía y leía el esquema 1.
-    compat = statement.get("compat") or {"queue": {"writes": 1, "reads": [1, 1]}}
+    # Las releases anteriores a H04c (cola) y H04d (consola) no lo declaran: escribían y leían el esquema 1.
+    compat = {kind: {"writes": 1, "reads": [1, 1]} for kind in COMPAT_KINDS} | (statement.get("compat") or {})
     return Verified(statement["version"], statement["channel"], doc["serial"], compat, bundle,
                     statement["bundle"]["sha256"])
 
@@ -628,6 +704,10 @@ def main() -> None:
     b.add_argument("--key", required=True, help="clave privada de release delegada")
     b.add_argument("--advisories", help="boletín offline de vulnerabilidades (JSON)")
     b.add_argument("--out", required=True)
+    b.add_argument("--oci-base", help="imagen base del Containerfile guardada con docker save, para construir "
+                   "la imagen OCI sin registro (exige su decisión de licencia)")
+    b.add_argument("--wheels", help="directorio con un wheel por componente del cierre (pip download); "
+                                    "obligatorio en el canal release")
     v = sub.add_parser("verify", help="verifica una release frente a la raíz y trust.json")
     v.add_argument("--root", required=True, help="clave pública raíz")
     v.add_argument("--trust", required=True)
@@ -664,7 +744,9 @@ def main() -> None:
             path.write_text(json.dumps(trust_update(_private(a.root), current, **change), indent=2) + "\n")
         elif a.cmd == "build":
             adv = json.loads(Path(a.advisories).read_text()) if a.advisories else None
-            built = build(Path(a.src), a.version, a.channel, _private(a.key), Path(a.out), adv)
+            built = build(Path(a.src), a.version, a.channel, _private(a.key), Path(a.out), adv,
+                          wheels=Path(a.wheels) if a.wheels else None,
+                          oci_base=Path(a.oci_base) if a.oci_base else None)
             print(f"{built.bundle}\n{built.release}")
         elif a.cmd == "plugin-key":
             key = plugin_key(load_public(a.root), json.loads(Path(a.trust).read_text()))

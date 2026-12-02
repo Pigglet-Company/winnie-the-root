@@ -1,0 +1,19 @@
+# Imagen OCI del piloto IT (H04d), construida desde un bundle verificado y extraído, sin registro ni red:
+#   docker load -i oci/base.tar          # la base que trae el bundle firmado (release.py build --oci-base)
+#   docker build --pull=false --network none --build-arg BASE=python:3.12.8-slim-bookworm \
+#                -f it/Containerfile -t winnie-it .
+#   docker run --network none --read-only winnie-it sensor.py run …
+# Con registro accesible basta `docker build`: la base se descarga por su digest. Su Python debe ser el del
+# build del bundle (provenance.json, builder.python): los wheels y requirements.lock son de ese intérprete.
+ARG BASE=python:3.12.8-slim-bookworm@sha256:2199a62885a12290dc9c5be3ca0681d367576ab7bf037da120e564723292a2f0
+FROM ${BASE}
+WORKDIR /opt/winnie
+COPY requirements.lock ./
+COPY wheels/ wheels/
+RUN pip install --no-cache-dir --no-index --find-links wheels --require-hashes -r requirements.lock \
+ && rm -rf wheels
+COPY it/ it/
+COPY contracts/ contracts/
+USER 65534:65534
+WORKDIR /opt/winnie/it
+ENTRYPOINT ["python3"]

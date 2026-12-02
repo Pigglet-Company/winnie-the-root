@@ -1,9 +1,12 @@
 """Caducidad, registro de borrados, copias bajo control y restauración (H03d; diseño §10 «Custodia y
 privacidad», tabla de conservación y «Un job aplica expiración…»).
 """
+import contextlib
+import io
 import json
 import tempfile
 import unittest
+import unittest.mock
 from datetime import timedelta
 from pathlib import Path
 
@@ -22,6 +25,7 @@ else:
     import retention
     import store
     import verify
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 DAY = timedelta(days=1)
@@ -162,6 +166,56 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(report["reapplied"]["original"], 7)
         self.assertEqual({x["event_id"] for x in case.reconstruct(st2, "T1", "DEMO-1")["expired"]},
                          set(self.E.values()))
+
+    def test_a_backup_is_only_restored_into_a_console_that_reads_its_schema(self):
+        b = retention.backup(self.st, "T1", self.client.public_key(), self.dir)
+        blob = Path(b["path"]).read_bytes()
+        st2 = self.restored()
+        newer = store.CONSOLE_READS[1] + 1
+        with unittest.mock.patch.object(store, "CONSOLE_READS", (newer, newer)), \
+                self.assertRaises(retention.RetentionError) as e:     # una versión que ya contrajo el esquema
+            retention.restore(st2, "T1", blob, self.client, retention.journal(self.st, "T1"), [self.st.public_key()])
+        self.assertEqual(str(e.exception), f"schema_incompatible:{store.CONSOLE_SCHEMA}")
+        self.assertEqual(self.originals(st2), set(), "nada restaurado")
+        retention.restore(st2, "T1", blob, self.client, retention.journal(self.st, "T1"), [self.st.public_key()])
+        self.assertEqual(self.originals(st2), self.originals(), "la misma versión sí la restaura")
+
+    def test_the_restore_drill_runs_from_the_command_line_and_leaves_a_record(self):
+        def pem(key, private):
+            if private:
+                return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption())
+            return key.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        files = {"client.pub": pem(self.client.public_key(), False), "client.pem": pem(self.client, True),
+                 "collector.pub": self.st.public_key_pem(),
+                 "other.pub": pem(store.new_signing_key().public_key(), False)}
+        for name, data in files.items():
+            (self.dir / name).write_bytes(data)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            retention.main(["backup", "--dsn", self.st.dsn, "--tenant", "T1", "--client-pub",
+                            str(self.dir / "client.pub"), "--dir", str(self.dir)])
+        b = json.loads(out.getvalue())
+        retention.main(["journal", "--dsn", self.st.dsn, "--tenant", "T1", "--out", str(self.dir / "journal.json")])
+        st2 = self.restored()
+        def restore(dsn, key="collector.pub"):
+            with contextlib.redirect_stdout(io.StringIO()):
+                retention.main(["restore", "--dsn", dsn, "--tenant", "T1", "--backup", b["path"], "--client-key",
+                                str(self.dir / "client.pem"), "--journal", str(self.dir / "journal.json"), "--key",
+                                str(self.dir / key), "--operator", "operador-2", "--record",
+                                str(self.dir / "acta.json")])
+        restore(st2.dsn)
+        record = json.loads((self.dir / "acta.json").read_text())
+        self.assertEqual(self.originals(st2), self.originals())
+        self.assertEqual((record["backup_id"], record["backup_sha256"], record["operator"]),
+                         (b["backup_id"], b["sha256"], "operador-2"))
+        self.assertEqual((record["receipts"]["verified"], record["receipts"]["unverified"]), (7, 0),
+                         "cada original conserva un recibo que verifica con la clave pública del colector")
+        self.assertEqual(record["console_schema"], {"backup": store.CONSOLE_SCHEMA, "console": store.CONSOLE_SCHEMA})
+        self.assertEqual(record["pending"], list(retention.DRILL_PENDING), "lo que sólo puede confirmar una persona")
+        restore(self.restored().dsn, "other.pub")       # una clave que no es la del colector
+        record = json.loads((self.dir / "acta.json").read_text())
+        self.assertEqual((record["receipts"]["verified"], record["receipts"]["unverified"]), (0, 7))
 
     def test_replaying_a_revocation_spares_the_certificate_of_a_later_reenrollment(self):
         self.st.record_cert("serial-1", "T1", "S1", T0 + 30 * DAY)

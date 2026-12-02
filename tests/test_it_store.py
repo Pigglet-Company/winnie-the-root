@@ -125,5 +125,34 @@ class StoreTest(unittest.TestCase):
         self.assertFalse(store.verify_receipt(self.store.public_key(), rec))
 
 
+@unittest.skipIf(store is None or fresh_db() is None, "sin PostgreSQL o dependencias del colector")
+class ConsoleSchemaTest(unittest.TestCase):
+    """Esquema de la consola (H04d; diseño §12, Consola: expandir→leer ambas→contraer)."""
+
+    def console(self, dsn):
+        return store.Store(dsn, collector_id="C1", signing_key=store.new_signing_key())
+
+    def test_a_console_records_its_schema_and_refuses_one_it_cannot_read(self):
+        dsn = fresh_db()
+        self.console(dsn).migrate()
+        with psycopg.connect(dsn) as c:
+            self.assertEqual(store.console_schema(c), store.CONSOLE_SCHEMA)
+            c.execute("UPDATE schema_meta SET version = %s", (store.CONSOLE_READS[1] + 1,))   # la escribió otra
+        with self.assertRaises(store.ConsoleSchemaError) as e:
+            self.console(dsn).migrate()
+        self.assertEqual(str(e.exception), f"console_schema:{store.CONSOLE_READS[1] + 1}")
+        with psycopg.connect(dsn) as c:
+            self.assertEqual(store.console_schema(c), store.CONSOLE_READS[1] + 1, "no la rebaja")
+
+    def test_a_console_from_before_the_schema_record_is_read_as_schema_1(self):
+        dsn = fresh_db()
+        self.console(dsn).migrate()
+        with psycopg.connect(dsn) as c:
+            c.execute("DROP TABLE schema_meta")
+            self.assertEqual(store.console_schema(c), 1)
+        with psycopg.connect(fresh_db()) as c:
+            self.assertEqual(store.console_schema(c), 0, "consola vacía")
+
+
 if __name__ == "__main__":
     unittest.main()

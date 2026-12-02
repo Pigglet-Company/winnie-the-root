@@ -1,10 +1,12 @@
 """H04b: bundle firmado de la candidata, SBOM SPDX, puertas de licencia y vulnerabilidades, raíz offline,
 delegación revocable y veto."""
 import hashlib
+import io
 import json
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from datetime import date
@@ -235,8 +237,86 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(str(e.exception), reason)
         self.assertEqual(list(self.out.iterdir()), [], "nada sale de una puerta cerrada")
 
+    def wheels(self, skip=(), extra=()):
+        """Un wheel (bytes cualesquiera) por componente del cierre, con el nombre que le daría pip."""
+        d = Path(tempfile.mkdtemp())
+        for c in release.closure(REPO / release.REQUIREMENTS).values():
+            if c.name not in skip:
+                (d / f"{c.name.replace('-', '_')}-{c.version}-py3-none-any.whl").write_bytes(c.name.encode())
+        for name in extra:
+            (d / name).write_bytes(b"extra")
+        return d
+
+    def test_an_offline_bundle_carries_a_wheel_for_every_component_and_a_lock_with_its_hash(self):
+        built = release.build(source_tree(), "0.4.0-rc1", "candidata", self.signer, self.out, [], wheels=self.wheels())
+        members = release.read_bundle(built.bundle.read_bytes())
+        lock = members["winnie-it-0.4.0-rc1/requirements.lock"].decode()
+        wheel = "winnie-it-0.4.0-rc1/wheels/cffi-" + release.closure(REPO / release.REQUIREMENTS)["cffi"].version
+        self.assertTrue(any(m.startswith(wheel) for m in members))
+        cffi = next(line for line in lock.splitlines() if line.startswith("cffi=="))
+        self.assertIn(f"--hash=sha256:{hashlib.sha256(b'cffi').hexdigest()}", cffi)
+        self.assertNotIn("winnie-it", lock, "el producto no se instala desde un wheel")
+        provenance = json.loads(members["winnie-it-0.4.0-rc1/provenance.json"])
+        self.assertTrue(provenance["offline"])
+        for wheels, reason in ((self.wheels(skip=("cffi",)), "wheel_missing:cffi"),
+                               (self.wheels(extra=("evil-1.0-py3-none-any.whl",)),
+                                "wheel_unexpected:evil-1.0-py3-none-any.whl"),
+                               (self.wheels(extra=("notes.txt",)), "wheel_unexpected:notes.txt")):
+            with self.subTest(reason), self.assertRaises(release.ReleaseError) as e:
+                release.build(source_tree(), "0.4.0-rc1", "candidata", self.signer, self.out, [], wheels=wheels)
+            self.assertEqual(str(e.exception), reason)
+
+    def image_archive(self, tags):
+        """Un `docker save` mínimo: lo que mira el build es el manifest.json con las etiquetas de la imagen."""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as t:
+            data = json.dumps([{"Config": "c.json", "RepoTags": tags, "Layers": []}]).encode()
+            info = tarfile.TarInfo("manifest.json")
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+        path = Path(tempfile.mkdtemp()) / "base.tar"
+        path.write_bytes(buf.getvalue())
+        return path
+
+    def test_an_offline_bundle_can_carry_the_pinned_base_image_so_the_client_builds_without_a_registry(self):
+        base = self.image_archive(["python:3.12.8-slim-bookworm"])
+        built = release.build(source_tree(), "0.4.0-rc1", "candidata", self.signer, self.out, [],
+                              wheels=self.wheels(), oci_base=base)
+        members = release.read_bundle(built.bundle.read_bytes())
+        self.assertEqual(members["winnie-it-0.4.0-rc1/oci/base.tar"], base.read_bytes())
+        provenance = json.loads(members["winnie-it-0.4.0-rc1/provenance.json"])
+        self.assertEqual(provenance["oci_base"]["sha256"], hashlib.sha256(base.read_bytes()).hexdigest())
+        self.assertRegex(provenance["oci_base"]["ref"], r"^python:3\.12\.8-slim-bookworm@sha256:[0-9a-f]{64}$")
+        for tags, reason in ((["python:3.13-slim"], "oci_base_mismatch"), ([], "oci_base_mismatch")):
+            with self.subTest(tags), self.assertRaises(release.ReleaseError) as e:
+                release.build(source_tree(), "0.4.0-rc1", "candidata", self.signer, self.out, [],
+                              wheels=self.wheels(), oci_base=self.image_archive(tags))
+            self.assertEqual(str(e.exception), reason)
+        not_an_image = Path(tempfile.mkdtemp()) / "base.tar"
+        not_an_image.write_bytes(b"no es un tar")
+        with self.assertRaises(release.ReleaseError) as e:
+            release.build(source_tree(), "0.4.0-rc1", "candidata", self.signer, self.out, [],
+                          wheels=self.wheels(), oci_base=not_an_image)
+        self.assertEqual(str(e.exception), "oci_base_mismatch")
+        ref = provenance["oci_base"]["ref"]
+        self.assertEqual(provenance["oci_base"]["license"], "pendiente", "redistribuir la imagen base es una decisión")
+
+        def undecided(src):
+            path = src / release.LICENSES
+            decisions = json.loads(path.read_text())
+            del decisions["components"][ref]
+            path.write_text(json.dumps(decisions))
+        with self.assertRaises(release.ReleaseError) as e:
+            release.build(source_tree(undecided), "0.4.0-rc1", "candidata", self.signer, self.out, [],
+                          wheels=self.wheels(), oci_base=base)
+        self.assertEqual(str(e.exception), f"license_undeclared:{ref}")
+
     def test_the_release_channel_comes_out_with_every_decision_resolved_and_a_bulletin(self):
-        built = self.build(source_tree(resolve_all), version="0.4.0", channel="release")
+        with self.assertRaises(release.ReleaseError) as e:
+            self.build(source_tree(resolve_all), version="0.4.0", channel="release")
+        self.assertEqual(str(e.exception), "no_wheels", "una release se instala sin red")
+        built = release.build(source_tree(resolve_all), "0.4.0", "release", self.signer, self.out, [],
+                              wheels=self.wheels())
         self.assertEqual(self.verify(built)[:3], ("0.4.0", "release", 1))
         sbom = json.loads(release.read_bundle(built.bundle.read_bytes())["winnie-it-0.4.0/sbom.spdx.json"])
         self.assertEqual({p["name"]: p["licenseConcluded"] for p in sbom["packages"]}["psycopg"], "LGPL-3.0-only")
