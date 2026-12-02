@@ -235,8 +235,41 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(str(e.exception), reason)
         self.assertEqual(list(self.out.iterdir()), [], "nada sale de una puerta cerrada")
 
+    def wheels(self, skip=(), extra=()):
+        """Un wheel (bytes cualesquiera) por componente del cierre, con el nombre que le daría pip."""
+        d = Path(tempfile.mkdtemp())
+        for c in release.closure(REPO / release.REQUIREMENTS).values():
+            if c.name not in skip:
+                (d / f"{c.name.replace('-', '_')}-{c.version}-py3-none-any.whl").write_bytes(c.name.encode())
+        for name in extra:
+            (d / name).write_bytes(b"extra")
+        return d
+
+    def test_an_offline_bundle_carries_a_wheel_for_every_component_and_a_lock_with_its_hash(self):
+        built = release.build(source_tree(), "0.4.0-rc1", "candidata", self.signer, self.out, [], wheels=self.wheels())
+        members = release.read_bundle(built.bundle.read_bytes())
+        lock = members["winnie-it-0.4.0-rc1/requirements.lock"].decode()
+        wheel = "winnie-it-0.4.0-rc1/wheels/cffi-" + release.closure(REPO / release.REQUIREMENTS)["cffi"].version
+        self.assertTrue(any(m.startswith(wheel) for m in members))
+        cffi = next(line for line in lock.splitlines() if line.startswith("cffi=="))
+        self.assertIn(f"--hash=sha256:{hashlib.sha256(b'cffi').hexdigest()}", cffi)
+        self.assertNotIn("winnie-it", lock, "el producto no se instala desde un wheel")
+        provenance = json.loads(members["winnie-it-0.4.0-rc1/provenance.json"])
+        self.assertTrue(provenance["offline"])
+        for wheels, reason in ((self.wheels(skip=("cffi",)), "wheel_missing:cffi"),
+                               (self.wheels(extra=("evil-1.0-py3-none-any.whl",)),
+                                "wheel_unexpected:evil-1.0-py3-none-any.whl"),
+                               (self.wheels(extra=("notes.txt",)), "wheel_unexpected:notes.txt")):
+            with self.subTest(reason), self.assertRaises(release.ReleaseError) as e:
+                release.build(source_tree(), "0.4.0-rc1", "candidata", self.signer, self.out, [], wheels=wheels)
+            self.assertEqual(str(e.exception), reason)
+
     def test_the_release_channel_comes_out_with_every_decision_resolved_and_a_bulletin(self):
-        built = self.build(source_tree(resolve_all), version="0.4.0", channel="release")
+        with self.assertRaises(release.ReleaseError) as e:
+            self.build(source_tree(resolve_all), version="0.4.0", channel="release")
+        self.assertEqual(str(e.exception), "no_wheels", "una release se instala sin red")
+        built = release.build(source_tree(resolve_all), "0.4.0", "release", self.signer, self.out, [],
+                              wheels=self.wheels())
         self.assertEqual(self.verify(built)[:3], ("0.4.0", "release", 1))
         sbom = json.loads(release.read_bundle(built.bundle.read_bytes())["winnie-it-0.4.0/sbom.spdx.json"])
         self.assertEqual({p["name"]: p["licenseConcluded"] for p in sbom["packages"]}["psycopg"], "LGPL-3.0-only")

@@ -42,6 +42,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Check fixture and public entry contracts
         run: python -m unittest discover -s tests -v
+      - name: IT bundle installs without network (wheels with hashes, empty network namespace)
+        run: ./tests/check_it_offline_install.sh
       - name: Check generated dashboard
         working-directory: modules/pipeline
         run: |

@@ -407,13 +407,39 @@ def _compat(src: Path) -> dict[str, Any]:
     return compat
 
 
+WHEEL = re.compile(r"^([A-Za-z0-9_.]+)-([^-]+)(?:-\d[^-]*)?-[^-]+-[^-]+-[^-]+\.whl$")
+
+
+def _wheels(directory: Path, components: dict[str, Component]) -> dict[str, bytes]:
+    """Los wheels del cierre para instalar sin red y `requirements.lock` con su huella: sólo los de cada
+    componente en su versión fijada, todos presentes y nada más."""
+    wanted = {n: c.version for n, c in components.items() if n != NAME}
+    files: dict[str, bytes] = {}
+    hashes: dict[str, list[str]] = {}
+    for f in sorted(directory.iterdir()):
+        m = WHEEL.match(f.name)
+        if not (f.is_file() and not f.is_symlink() and m and wanted.get(_norm(m.group(1))) == m.group(2)):
+            raise ReleaseError(f"wheel_unexpected:{f.name}")
+        files[f"wheels/{f.name}"] = f.read_bytes()
+        hashes.setdefault(_norm(m.group(1)), []).append(_sha256(files[f"wheels/{f.name}"]))
+    lock = []
+    for name in sorted(wanted):
+        if name not in hashes:
+            raise ReleaseError(f"wheel_missing:{name}")
+        lock.append(f"{name}=={wanted[name]} " + " ".join(f"--hash=sha256:{h}" for h in hashes[name]))
+    files["requirements.lock"] = ("# pip install --no-index --find-links wheels --require-hashes -r requirements.lock\n"
+                                  + "\n".join(lock) + "\n").encode()
+    return files
+
+
 class Built(NamedTuple):
     bundle: Path
     release: Path
 
 
 def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Path,
-          advisories: Optional[list[dict[str, Any]]] = None, env: Optional[dict[str, str]] = None) -> Built:
+          advisories: Optional[list[dict[str, Any]]] = None, env: Optional[dict[str, str]] = None,
+          wheels: Optional[Path] = None) -> Built:
     if not VERSION.match(version):
         raise ReleaseError("bad_version")
     if channel not in CHANNELS:
@@ -429,15 +455,19 @@ def build(src: Path, version: str, channel: str, key: Ed25519PrivateKey, out: Pa
     components = {NAME: Component(NAME, version, "NOASSERTION", (), True)} | closure(src / REQUIREMENTS, env)
     licensed = license_gate(components, decisions, channel)
     advisories_result = advisory_gate(components, advisories, channel)
+    if channel == "release" and wheels is None:
+        raise ReleaseError("no_wheels")            # una release se instala sin red
 
     files = _payload(src, _tracked(src))
     files[LICENSES] = (src / LICENSES).read_bytes()
     sbom = _spdx(version, components, licensed, files, decisions.get("not_distributed", {}), created)
+    if wheels is not None:                         # de terceros: constan en el SBOM como paquetes, no como ficheros
+        files |= _wheels(Path(wheels), components)
     provenance = {
         "buildType": "winnie-it/release@1", "builder": {"id": "it/release.py", "python": platform.python_version(),
                                                          "platform": sys.platform},
         "source": {"commit": commit, "dirty": dirty, "committed_at": created},
-        "version": version, "channel": channel,
+        "version": version, "channel": channel, "offline": wheels is not None,
         "materials": {p: _sha256((src / p).read_bytes()) for p in (REQUIREMENTS, LICENSES)}
         | {"advisories": _sha256(canonical(advisories)) if advisories is not None else None},
         "gates": {"licenses": "resueltas" if all(_resolved(d) for d in licensed) else "pendientes declaradas",
@@ -635,6 +665,8 @@ def main() -> None:
     b.add_argument("--key", required=True, help="clave privada de release delegada")
     b.add_argument("--advisories", help="boletín offline de vulnerabilidades (JSON)")
     b.add_argument("--out", required=True)
+    b.add_argument("--wheels", help="directorio con un wheel por componente del cierre (pip download); "
+                                    "obligatorio en el canal release")
     v = sub.add_parser("verify", help="verifica una release frente a la raíz y trust.json")
     v.add_argument("--root", required=True, help="clave pública raíz")
     v.add_argument("--trust", required=True)
@@ -671,7 +703,8 @@ def main() -> None:
             path.write_text(json.dumps(trust_update(_private(a.root), current, **change), indent=2) + "\n")
         elif a.cmd == "build":
             adv = json.loads(Path(a.advisories).read_text()) if a.advisories else None
-            built = build(Path(a.src), a.version, a.channel, _private(a.key), Path(a.out), adv)
+            built = build(Path(a.src), a.version, a.channel, _private(a.key), Path(a.out), adv,
+                          wheels=Path(a.wheels) if a.wheels else None)
             print(f"{built.bundle}\n{built.release}")
         elif a.cmd == "plugin-key":
             key = plugin_key(load_public(a.root), json.loads(Path(a.trust).read_text()))
