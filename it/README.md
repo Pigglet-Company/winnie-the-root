@@ -84,6 +84,12 @@ triage por brazo; lo sintético no cuenta), comprueba el ejercicio PSIRT con
 los plazos del art. 14 CRA y deja el acta de piloto en borrador, con la promoción pendiente si falta algún
 dato. Ficheros y pruebas: [acceptance/H05](../acceptance/H05/README.md).
 
+Entrega (`delivery.py`; cierre H05): comprueba el alcance aprobado (matriz SO/ABI, SLO, soporte, PSIRT,
+parches, avisos y fin de soporte), cierra los derechos por activo, lista las diferencias del bundle candidato con el
+pilotado y las suites a repetir, y arma el expediente de entrega con sus cuatro expedientes enlazados; sin
+todas las aprobaciones queda candidata. Guía: [docs/it-delivery.md](../docs/it-delivery.md); pruebas:
+[acceptance/H05-cierre](../acceptance/H05-cierre/README.md).
+
 Contención exterior (`containment.py`, [docs/it-containment.md](../docs/it-containment.md)): de la matriz de
 conectividad del sensor salen la ACL nftables para el hipervisor o la pasarela (nunca para el guest), el corte
 de su vNIC y la sonda que, desde una VM controlada, comprueba que sólo alcanza el buzón en IPv4 e IPv6. `containment.py observe` lee los contadores
