@@ -399,3 +399,25 @@ _Avoid_: incidente (es del colector), escenario
 La constancia de la decisión sobre la versión pilotada: lo observado, los objetivos acordados, lo pendiente y la decisión (promover, corregir y repetir, o suspender). Sin todos los datos, la promoción queda pendiente. La firman el cliente y los responsables.
 _Avoid_: informe del piloto, benchmark
 
+
+## Entrega comercial
+
+**Alcance de la entrega**:
+Lo que el proveedor se compromete a sostener en una versión entregada: en qué sistemas y con qué versiones funciona cada componente, sus objetivos de servicio, el canal de soporte, quién responde a las vulnerabilidades y quién le suple, cómo llegan parches y avisos, y su fin de soporte.
+_Avoid_: contrato (es el documento comercial), SLA a secas
+
+**Activo entregado**:
+Cada cosa que llega al cliente con sus propios derechos y ciclo de vida: sensor, consola, reglas y perfiles, informes y evidencia, datasets o pesos de modelos. Uno que no se entrega consta como tal y no se promete.
+_Avoid_: componente (es una pieza del bundle con su decisión de licencia), artefacto
+
+**Cierre de derechos**:
+Lo que consta de un activo entregado antes de entregarlo: licencia, avisos, destinatario, derechos, propósito, vigencia y retirada, aprobado por una persona. Sin aprobación queda pendiente y tiene un dueño.
+_Avoid_: decisión de licencia (es la de un componente), licencia global
+
+**Expediente de entrega**:
+La prueba de que una entrega concreta está lista, en cuatro partes enlazadas: el código y su build, el despliegue en el cliente, el acta de piloto y las aprobaciones de personas. Dice qué activo llega, cómo se comprueba que es el aceptado y qué cobertura recibe.
+_Avoid_: expediente a secas (se confunde con un caso), informe de entrega
+
+**Entrega aceptada**:
+Una entrega cuyo expediente está completo y cuya versión entregada es la que el cliente aceptó. Mientras falte algo la versión sigue candidata, y cada pendiente tiene su dueño.
+_Avoid_: release (es un canal), entrega firmada, go-live

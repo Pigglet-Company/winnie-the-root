@@ -403,8 +403,11 @@ class CliTest(unittest.TestCase):
                 self.assertEqual(self.run_cli("psirt", d / "x.json")[0], 2)
                 (d / "plan.json").write_text("[]")
                 self.assertEqual(self.run_cli("measure", d / "plan.json", d / "obs.jsonl")[0], 2)
-            self.assertEqual(err.getvalue().splitlines(), ["rechazado: invalid_observation:1", "rechazado: invalid_event:1",
-                                                           "rechazado: plan_incomplete:plan"])
+            # Sólo los motivos: un aviso del intérprete que salga en el mismo stderr no es de pilot.py.
+            self.assertNotIn("Traceback", err.getvalue())
+            self.assertEqual([line for line in err.getvalue().splitlines() if line.startswith("rechazado:")],
+                             ["rechazado: invalid_observation:1", "rechazado: invalid_event:1",
+                              "rechazado: plan_incomplete:plan"])
 
 
 if __name__ == "__main__":

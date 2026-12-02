@@ -1,0 +1,245 @@
+{
+  "version": "0.5.0",
+  "scope": {
+    "version": "0.5.0",
+    "platforms": [
+      {
+        "os": "Debian 12",
+        "arch": "amd64",
+        "python": "3.12.8",
+        "abi": "winnie-plugin/1",
+        "components": [
+          "sensor",
+          "consola"
+        ]
+      }
+    ],
+    "slo": [
+      {
+        "metric": "search_ms",
+        "target": "p95 <= 800",
+        "source": "acta de piloto"
+      }
+    ],
+    "support": {
+      "channel": "soporte por reproducción sintética (docs/it-offline-support.md)",
+      "hours": "laborables 9-18 CET"
+    },
+    "psirt": {
+      "owner": "Responsable PSIRT",
+      "deputy": "Suplente PSIRT",
+      "intake": "CVD por correo cifrado"
+    },
+    "patches": "correcciones de seguridad en 0.5.x hasta el fin de soporte",
+    "advisories": "aviso firmado por el canal de entrega",
+    "eol": "2028-06-30",
+    "migration_guide": "docs/it-delivery.md"
+  },
+  "assets": {
+    "sensor": {
+      "delivered": true,
+      "license": "",
+      "notices": "",
+      "recipient": "",
+      "rights": "",
+      "purpose": "",
+      "validity": "",
+      "withdrawal": "",
+      "approved_by": "",
+      "owner": "Titular de los derechos"
+    },
+    "consola": {
+      "delivered": true,
+      "license": "",
+      "notices": "",
+      "recipient": "",
+      "rights": "",
+      "purpose": "",
+      "validity": "",
+      "withdrawal": "",
+      "approved_by": "",
+      "owner": "Titular de los derechos"
+    },
+    "reglas": {
+      "delivered": true,
+      "license": "",
+      "notices": "",
+      "recipient": "",
+      "rights": "",
+      "purpose": "",
+      "validity": "",
+      "withdrawal": "",
+      "approved_by": "",
+      "owner": "Titular de los derechos"
+    },
+    "informes": {
+      "delivered": true,
+      "license": "",
+      "notices": "",
+      "recipient": "",
+      "rights": "",
+      "purpose": "",
+      "validity": "",
+      "withdrawal": "",
+      "approved_by": "",
+      "owner": "Titular de los derechos"
+    },
+    "datasets": {
+      "delivered": false,
+      "owner": "Titular de los derechos"
+    },
+    "pesos": {
+      "delivered": false,
+      "owner": "Titular de los derechos"
+    }
+  },
+  "piloted": {
+    "version": "<versión del acta de piloto>",
+    "digest": "<sha256 del bundle pilotado>"
+  },
+  "delivered_digest": "<sha256 del bundle aceptado>",
+  "accepted_digest": "<sha256 del bundle aceptado>",
+  "build": {
+    "note": "salida de: python3 it/delivery.py diff pilotado.tar.gz candidato.tar.gz",
+    "piloted": "<sha256 del bundle pilotado>",
+    "candidate": "<sha256 del bundle aceptado>",
+    "same": false,
+    "suites": [],
+    "review": []
+  },
+  "repeated": [],
+  "reviewed": [],
+  "licenses": {
+    "note": "contenido de it/licenses.json del bundle entregado"
+  },
+  "repo": {
+    "commit": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de producto"
+    },
+    "digest": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de producto"
+    },
+    "provenance": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de producto"
+    },
+    "sbom": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de producto"
+    },
+    "licenses": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de producto"
+    },
+    "suites": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de producto"
+    },
+    "signature": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de producto"
+    }
+  },
+  "deployment": {
+    "offline_install": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de despliegue del cliente"
+    },
+    "acl": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de despliegue del cliente"
+    },
+    "revocation": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de despliegue del cliente"
+    },
+    "host_loss": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de despliegue del cliente"
+    },
+    "restore_client_keys": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de despliegue del cliente"
+    },
+    "rollback": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de despliegue del cliente"
+    },
+    "zip_third_party": {
+      "ref": "",
+      "result": "pendiente",
+      "owner": "Responsable de despliegue del cliente"
+    }
+  },
+  "pilot": {
+    "record": {
+      "note": "acta.json de pilot.py record"
+    },
+    "owner": "Responsable de producto",
+    "signatures": {
+      "by": [],
+      "date": "",
+      "channel": ""
+    },
+    "case": ""
+  },
+  "human": {
+    "security_review": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Responsable de producto"
+    },
+    "obligations": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Responsable de producto"
+    },
+    "owners": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Responsable de producto"
+    },
+    "support_terms": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Responsable de producto"
+    },
+    "rights": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Responsable de producto"
+    },
+    "distribution_authorization": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Titular de los derechos"
+    },
+    "client_acceptance": {
+      "by": "",
+      "date": "",
+      "channel": "",
+      "owner": "Cliente"
+    }
+  }
+}
